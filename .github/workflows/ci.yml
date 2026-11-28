@@ -9,18 +9,21 @@ jobs:
   api:
     name: API (build, unit tests, architecture lint)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/backend/api
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @platform/api prisma:generate
-      - run: pnpm --filter @platform/api build
-      - run: pnpm --filter @platform/api lint:arch
-      - run: pnpm --filter @platform/api test
+          cache: npm
+          cache-dependency-path: apps/backend/api/package-lock.json
+      - run: npm ci
+      - run: npm run prisma:generate
+      - run: npm run build
+      - run: npm run lint:arch
+      - run: npm test
 
   web:
     name: Web (typecheck, tests)

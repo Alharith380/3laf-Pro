@@ -6,7 +6,7 @@ import { FIELD_ROLES } from '../../shared/domain/constants';
 import { hashPassword, verifyPassword } from '../../shared/infrastructure/crypto';
 import { config } from '../../shared/infrastructure/config';
 import { maskAccount } from '../../shared/domain/mask';
-import { SettingsService } from '../settings/settings.service';
+import { SettingsService } from '../settings';
 
 export interface JwtPayload {
   sub: string;

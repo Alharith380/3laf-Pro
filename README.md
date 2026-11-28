@@ -26,7 +26,7 @@ A monorepo for a feed and grain brokerage. Traders, crushers, farmers, milk coll
 | API (`apps/backend/api`) | NestJS, Prisma, PostgreSQL, Jest (unit + e2e), Stripe |
 | Web (`apps/web`) | Next.js, TypeScript, Vitest |
 | Mobile (`apps/mobile`) | Expo Router, React Native, Arabic (RTL), offline-first |
-| Tooling | pnpm workspaces, OpenAPI, dependency-cruiser, GitHub Actions |
+| Tooling | pnpm workspaces (web, mobile), npm (API), OpenAPI, dependency-cruiser, GitHub Actions |
 
 ## Repository layout
 
@@ -45,16 +45,18 @@ API features: `auth`, `users`, `deals`, `shipment`, `delivery`, `disputes`, `mat
 Requirements: Node.js 20+, [pnpm](https://pnpm.io) (via `corepack enable`). No Docker needed — an embedded PostgreSQL is used for local development.
 
 ```bash
+# Web and mobile (pnpm workspace, from the repo root)
 corepack enable
 pnpm install --frozen-lockfile
 
-# Backend
+# Backend (standalone npm project)
 cd apps/backend/api
+npm ci
 cp .env.example .env          # set JWT_SECRET and Stripe test keys
-pnpm db:local                 # embedded PostgreSQL (leave running)
-pnpm prisma:deploy            # apply migrations
-pnpm db:seed                  # development seed data
-pnpm start:dev                # http://localhost:3001/api/v1
+npm run db:local              # embedded PostgreSQL (leave running)
+npm run prisma:deploy         # apply migrations
+npm run db:seed               # development seed data
+npm run start:dev             # http://localhost:3000/api/v1
 ```
 
 ```bash
@@ -69,9 +71,12 @@ pnpm --filter @platform/mobile start -- --lan --clear
 ## Tests and checks
 
 ```bash
-pnpm --filter @platform/api test         # unit tests (state machines, value objects, delivery preview, outbox handlers)
-pnpm --filter @platform/api test:e2e     # e2e against a real PostgreSQL: delivery, ledger, outbox → dispute, security, contracts
-pnpm --filter @platform/api lint:arch    # architecture boundaries
+# Backend — from apps/backend/api
+npm test                 # unit tests (state machines, value objects, delivery preview, outbox handlers)
+npm run test:e2e         # e2e against a real PostgreSQL: delivery, ledger, outbox → dispute, security, contracts
+npm run lint:arch        # architecture boundaries (dependency-cruiser)
+
+# Web and mobile — from the repo root
 pnpm --filter @platform/web test
 pnpm --filter @platform/web typecheck
 pnpm --filter @platform/mobile typecheck
