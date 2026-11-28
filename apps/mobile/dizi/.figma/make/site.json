@@ -1,0 +1,14 @@
+{
+  "title": "علاف + — واجهة الإدارة",
+  "description": "واجهة إدارة متجاوبة لمنصة علاف لإدارة الشحنات والطلبات والأسعار والتسويات المالية والكفالات والتقارير.",
+  "language": "ar",
+  "robots": {
+    "index": false
+  },
+  "icons": {
+    "icon": "/favicon.png"
+  },
+  "accessibility": {
+    "addBypassLinks": true
+  }
+}

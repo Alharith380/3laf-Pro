@@ -1,0 +1,7 @@
+.alert { display: flex; gap: 10px; align-items: flex-start; border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.7; border: 1px solid transparent; }
+.alert svg { flex: none; margin-top: 2px; }
+.info { background: var(--info-bg); color: var(--info); border-color: rgba(49,95,107,.18); }
+.success { background: var(--success-bg); color: var(--success); border-color: rgba(33,133,71,.18); }
+.warning { background: var(--warning-bg); color: var(--warning); border-color: rgba(138,92,0,.18); }
+.danger { background: var(--danger-bg); color: var(--danger); border-color: rgba(179,45,44,.18); }
+.title { display: block; font-weight: 700; }

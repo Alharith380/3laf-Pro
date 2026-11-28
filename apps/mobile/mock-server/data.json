@@ -1,0 +1,304 @@
+{
+  "users": [
+    {
+      "id": "u-trader",
+      "fullName": "أحمد التاجر",
+      "phone": "0991111111",
+      "password": "123456",
+      "companyName": "مؤسسة النور للتجارة",
+      "role": "TRADER",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "u-crusher",
+      "fullName": "ليان المجرشة",
+      "phone": "0992222222",
+      "password": "123456",
+      "companyName": "مجرشة النور",
+      "role": "CRUSHER",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "u-farmer",
+      "fullName": "محمد الفلاح",
+      "phone": "0993333333",
+      "password": "123456",
+      "companyName": "مزرعة الوادي",
+      "role": "FARMER",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "u-collector",
+      "fullName": "سامي الحالب",
+      "phone": "0994444444",
+      "password": "123456",
+      "companyName": "حلبات النور",
+      "role": "MILK_COLLECTOR",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "u-pending",
+      "fullName": "مستخدم بانتظار الموافقة",
+      "phone": "0995555555",
+      "password": "123456",
+      "companyName": "شركة الاختبار",
+      "role": "TRADER",
+      "status": "PENDING"
+    },
+    {
+      "id": "u-frozen",
+      "fullName": "مستخدم مجمّد",
+      "phone": "0996666666",
+      "password": "123456",
+      "companyName": "شركة الاختبار",
+      "role": "TRADER",
+      "status": "FROZEN"
+    },
+    {
+      "id": "u-rejected",
+      "fullName": "مستخدم مرفوض",
+      "phone": "0997777777",
+      "password": "123456",
+      "companyName": "شركة الاختبار",
+      "role": "TRADER",
+      "status": "REJECTED",
+      "rejectionReason": "بيانات الهوية غير مطابقة، يرجى تصحيح اسم الشركة ورقم الهاتف."
+    }
+  ],
+  "materials": [
+    {
+      "id": "mat-barley",
+      "name": "شعير",
+      "unit": "TON",
+      "status": "ACTIVE",
+      "grades": [
+        { "id": "grade-first", "name": "FIRST", "cleanliness": "CLEAN" },
+        { "id": "grade-second", "name": "SECOND", "cleanliness": "ACCEPTABLE" }
+      ]
+    },
+    {
+      "id": "mat-corn",
+      "name": "ذرة صفراء",
+      "unit": "TON",
+      "status": "ACTIVE",
+      "grades": [
+        { "id": "corn-first", "name": "FIRST", "cleanliness": "CLEAN" },
+        { "id": "corn-second", "name": "SECOND", "cleanliness": "ACCEPTABLE" }
+      ]
+    },
+    {
+      "id": "mat-soy",
+      "name": "كسبة صويا",
+      "unit": "TON",
+      "status": "ACTIVE",
+      "grades": [{ "id": "soy-first", "name": "FIRST", "cleanliness": "CLEAN" }]
+    },
+    {
+      "id": "mat-bran",
+      "name": "نخالة",
+      "unit": "TON",
+      "status": "ACTIVE",
+      "grades": [{ "id": "bran-first", "name": "FIRST", "cleanliness": "ACCEPTABLE" }]
+    }
+  ],
+  "prices": [
+    { "materialId": "mat-barley", "materialName": "شعير", "grade": "FIRST", "priceCents": 31500, "currency": "USD", "unit": "TON", "approvedBy": "u-owner", "approvedAt": "2026-11-22T08:00:00.000Z", "validFrom": "2026-11-22T00:00:00.000Z", "validTo": null },
+    { "materialId": "mat-corn", "materialName": "ذرة صفراء", "grade": "SECOND", "priceCents": 31000, "currency": "USD", "unit": "TON", "approvedBy": "u-owner", "approvedAt": "2026-11-22T08:00:00.000Z", "validFrom": "2026-11-22T00:00:00.000Z", "validTo": null },
+    { "materialId": "mat-soy", "materialName": "كسبة صويا", "grade": "FIRST", "priceCents": 31500, "currency": "USD", "unit": "TON", "approvedBy": "u-owner", "approvedAt": "2026-11-22T08:00:00.000Z", "validFrom": "2026-11-22T00:00:00.000Z", "validTo": null }
+  ],
+  "shipments": [
+    {
+      "id": "shp-1001",
+      "ownerId": "u-trader",
+      "status": "LISTED",
+      "material": { "id": "mat-barley", "name": "شعير", "grade": "FIRST" },
+      "materialId": "mat-barley",
+      "gradeId": "grade-first",
+      "expectedWeightKg": 25000,
+      "priceCents": 31500,
+      "traderLabel": "تاجر معتمد #A13",
+      "deliveryZone": "ريف دمشق - دوما",
+      "deliveryAddress": "مخازن دوما الصناعية",
+      "vehicle": { "plateNumber": "123456", "vehicleNumber": "دمشق 1234", "driverName": "خليل", "driverPhone": "0933000000" },
+      "verification": { "status": "VERIFIED", "checkedAt": "2026-11-22T06:10:00.000Z", "message": "مطابق" },
+      "createdAt": "2026-11-22T06:00:00.000Z",
+      "expiresAt": "2099-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "shp-1002",
+      "ownerId": "u-trader",
+      "status": "REGISTERED",
+      "material": { "id": "mat-corn", "name": "ذرة صفراء", "grade": "SECOND" },
+      "materialId": "mat-corn",
+      "gradeId": "corn-second",
+      "expectedWeightKg": 18000,
+      "priceCents": 31000,
+      "traderLabel": "تاجر معتمد #A13",
+      "deliveryZone": "حلب - الشيخ نجار",
+      "deliveryAddress": "مستودع الشيخ نجار",
+      "vehicle": { "plateNumber": "654321", "vehicleNumber": "حلب 6543", "driverName": "عمر", "driverPhone": "0933111111" },
+      "verification": { "status": "PENDING", "checkedAt": null, "message": "جارٍ التحقق من السيارة" },
+      "createdAt": "2026-11-22T07:00:00.000Z",
+      "expiresAt": "2099-12-01T00:00:00.000Z"
+    },
+    {
+      "id": "shp-1003",
+      "ownerId": "u-trader",
+      "status": "EXPIRED",
+      "material": { "id": "mat-soy", "name": "كسبة صويا", "grade": "FIRST" },
+      "materialId": "mat-soy",
+      "gradeId": "soy-first",
+      "expectedWeightKg": 12000,
+      "priceCents": 31500,
+      "traderLabel": "تاجر معتمد #A13",
+      "deliveryZone": "حمص - الوعر",
+      "deliveryAddress": "مستودع الوعر",
+      "vehicle": { "plateNumber": "112233", "vehicleNumber": "حمص 1122", "driverName": "محمود", "driverPhone": "0933222222" },
+      "verification": { "status": "VERIFIED", "checkedAt": "2026-11-18T06:10:00.000Z" },
+      "createdAt": "2026-11-18T06:00:00.000Z",
+      "expiresAt": "2026-11-21T06:00:00.000Z"
+    },
+    {
+      "id": "shp-1004",
+      "ownerId": "u-trader",
+      "status": "BOOKED",
+      "material": { "id": "mat-bran", "name": "نخالة", "grade": "FIRST" },
+      "materialId": "mat-bran",
+      "gradeId": "bran-first",
+      "expectedWeightKg": 30000,
+      "priceCents": 30200,
+      "traderLabel": "تاجر معتمد #A13",
+      "deliveryZone": "حماة -عارضة",
+      "deliveryAddress": "مستودع حماة",
+      "vehicle": { "plateNumber": "445566", "driverName": "رائد", "driverPhone": "0933333333" },
+      "verification": { "status": "VERIFIED", "checkedAt": "2026-11-20T06:10:00.000Z" },
+      "createdAt": "2026-11-20T06:00:00.000Z",
+      "expiresAt": "2099-12-01T00:00:00.000Z"
+    }
+  ],
+  "deals": [
+    {
+      "id": "deal-2001",
+      "shipmentId": "shp-1004",
+      "traderId": "u-trader",
+      "buyerId": "u-crusher",
+      "status": "APPROVED",
+      "lockedPriceCents": 30200,
+      "lockedWeightKg": 30000,
+      "buyerLabel": "مجرشة #B7",
+      "traderLabel": "تاجر معتمد #A13",
+      "material": { "name": "نخالة", "grade": "FIRST" },
+      "createdAt": "2026-11-21T08:00:00.000Z",
+      "expiresAt": "2099-12-01T00:00:00.000Z"
+    }
+  ],
+  "deliveries": [
+    {
+      "dealId": "deal-2001",
+      "expectedWeightKg": 30000,
+      "loadedWeightKg": 30200,
+      "receivedWeightKg": null,
+      "toleranceBps": 50,
+      "differenceKg": null,
+      "withinTolerance": null,
+      "status": "IN_TRANSIT",
+      "autoConfirmAt": "2026-11-24T08:00:00.000Z",
+      "accountingWeightKg": null
+    }
+  ],
+  "disputes": [
+    {
+      "id": "dsp-3001",
+      "dealId": "deal-2001",
+      "status": "UNDER_REVIEW",
+      "description": "فرق بسيط بين الوزن المحجوز والوزن الظاهر عند الوصول.",
+      "evidenceIds": ["media-demo-1"],
+      "amountHeldCents": 15000,
+      "decision": null,
+      "decisionNote": null,
+      "windowClosesAt": "2026-11-23T10:00:00.000Z",
+      "windowReopenedAt": null,
+      "createdAt": "2026-11-22T10:00:00.000Z"
+    }
+  ],
+  "farmers": [
+    {
+      "id": "u-farmer",
+      "fullName": "محمد الفلاح",
+      "phone": "0993333333",
+      "companyName": "مزرعة الوادي",
+      "account": {
+        "farmerId": "u-farmer",
+        "farmerName": "محمد الفلاح",
+        "collectorLabel": "حالب #C4",
+        "debtCents": 120000,
+        "guaranteeCapCents": 5000000,
+        "guaranteeRemainingCents": 4880000,
+        "balanceCents": -45000,
+        "balanceNegative": true,
+        "creditAllowed": true,
+        "consignmentCount": 3
+      }
+    },
+    {
+      "id": "farmer-2",
+      "fullName": "سمير 농اح",
+      "phone": "0988888888",
+      "companyName": "مزرعة النخيل",
+      "account": {
+        "farmerId": "farmer-2",
+        "farmerName": "سمير 농اح",
+        "collectorLabel": "حالب #C4",
+        "debtCents": 0,
+        "guaranteeCapCents": 5000000,
+        "guaranteeRemainingCents": 5000000,
+        "balanceCents": 250000,
+        "balanceNegative": false,
+        "creditAllowed": true,
+        "consignmentCount": 1
+      }
+    }
+  ],
+  "feedRequests": [],
+  "consignments": [
+    {
+      "id": "con-4001",
+      "farmerId": "u-farmer",
+      "status": "LISTED",
+      "material": { "id": "mat-barley", "name": "شعير", "grade": "FIRST" },
+      "grade": "FIRST",
+      "weightKg": 20000,
+      "dropPointId": "drop-doma",
+      "priceCents": 31500,
+      "createdAt": "2026-11-20T08:00:00.000Z"
+    }
+  ],
+  "guarantees": [
+    {
+      "id": "gua-5001",
+      "collectorId": "u-collector",
+      "collectorLabel": "حالب #C4",
+      "status": "ACTIVE",
+      "capCents": 5000000,
+      "remainingCents": 4880000,
+      "farmerIds": ["u-farmer", "farmer-2"],
+      "createdAt": "2026-11-01T08:00:00.000Z"
+    },
+    {
+      "id": "gua-5002",
+      "collectorId": "u-collector",
+      "collectorLabel": "حالب #C4",
+      "status": "DRAFT",
+      "capCents": 3000000,
+      "remainingCents": 3000000,
+      "farmerIds": [],
+      "createdAt": "2026-11-20T08:00:00.000Z"
+    }
+  ],
+  "notifications": [
+    { "id": "ntf-1", "type": "SHIPMENT_LISTED", "title": "الشحنة معروضة في السوق", "message": "شحنة الشعير رقم shp-1001 معروضة الآن للحجز.", "isRead": false, "recipientIds": ["u-trader", "u-crusher", "u-farmer"], "createdAt": "2026-11-22T07:15:00.000Z" },
+    { "id": "ntf-2", "type": "DEAL_APPROVED", "title": "تم اعتماد الصفقة", "message": "صفقة deal-2001 بانتظار التسليم.", "isRead": false, "recipientIds": ["u-trader", "u-crusher"], "createdAt": "2026-11-22T08:10:00.000Z" },
+    { "id": "ntf-3", "type": "VEHICLE_VERIFIED", "title": "تم التحقق من السيارة", "message": "بيانات السيارة مطابقة للسجل.", "isRead": true, "recipientIds": ["u-trader"], "createdAt": "2026-11-22T06:10:00.000Z" },
+    { "id": "ntf-4", "type": "ACCOUNT_UPDATED", "title": "تحديث الحساب", "message": "تم تحديث بيانات حساب الفلاح.", "isRead": false, "recipientIds": ["u-farmer"], "createdAt": "2026-11-22T09:20:00.000Z" }
+  ]
+}

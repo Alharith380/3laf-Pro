@@ -1,0 +1,300 @@
+{
+  "GET /health": {
+    "success": true,
+    "data": {
+      "status": "ok"
+    }
+  },
+  "POST /auth/login": {
+    "success": true,
+    "data": {
+      "user": {
+        "id": "cm1auth000000000000000001",
+        "fullName": "أحمد علي",
+        "role": "TRADER",
+        "status": "ACTIVE"
+      },
+      "token": "eyJhbGciOiJIUzI1NiJ9.example"
+    }
+  },
+  "GET /auth/me": {
+    "success": true,
+    "data": {
+      "id": "cm1auth000000000000000001",
+      "fullName": "أحمد علي",
+      "phone": "0933123456",
+      "role": "TRADER",
+      "status": "ACTIVE",
+      "companyName": "مؤسسة النور"
+    }
+  },
+  "GET /materials": {
+    "success": true,
+    "data": [
+      {
+        "id": "cm1mat0000000000000000001",
+        "name": "شعير",
+        "unit": "TON",
+        "status": "ACTIVE",
+        "grades": [
+          {
+            "id": "cm1grade00000000000000001",
+            "name": "FIRST",
+            "cleanliness": "CLEAN"
+          }
+        ]
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /prices": {
+    "success": true,
+    "data": [
+      {
+        "materialId": "cm1mat0000000000000000001",
+        "materialName": "شعير",
+        "grade": "FIRST",
+        "priceCents": 30000,
+        "currency": "USD",
+        "unit": "TON",
+        "approvedBy": "cm1owner00000000000000001",
+        "approvedAt": "2026-11-10T05:00:00.000Z",
+        "validFrom": "2026-11-10T00:00:00.000Z",
+        "validTo": null
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /shipments": {
+    "success": true,
+    "data": [
+      {
+        "id": "cm1ship000000000000000001",
+        "status": "LISTED",
+        "material": {
+          "name": "شعير",
+          "grade": "FIRST"
+        },
+        "expectedWeightKg": 25000,
+        "priceCents": 30000,
+        "traderLabel": "تاجر #A13",
+        "deliveryZone": "ريف دمشق - دوما",
+        "vehicle": {
+          "plateNumber": "123456",
+          "driverName": "خليل"
+        },
+        "verification": {
+          "status": "VERIFIED",
+          "checkedAt": "2026-11-10T06:10:00.000Z"
+        }
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /market": {
+    "success": true,
+    "data": [
+      {
+        "id": "cm1ship000000000000000001",
+        "traderLabel": "تاجر #A13",
+        "material": {
+          "name": "شعير",
+          "grade": "FIRST"
+        },
+        "expectedWeightKg": 25000,
+        "priceCents": 30000,
+        "deliveryZone": "ريف دمشق - دوما",
+        "expiresAt": "2026-11-13T06:10:00.000Z"
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /delivery/:dealId": {
+    "success": true,
+    "data": {
+      "dealId": "cm1deal00000000000000001",
+      "status": "DELIVERED",
+      "loadedWeightKg": 25200,
+      "receivedWeightKg": 25000,
+      "differenceKg": -200,
+      "toleranceBps": 50,
+      "autoConfirmAt": "2026-11-12T06:10:00.000Z"
+    }
+  },
+  "GET /ledger/entries": {
+    "success": true,
+    "data": [
+      {
+        "id": "cm1entry0000000000000001",
+        "date": "2026-11-10T06:10:00.000Z",
+        "debit": "CRUSHER_RECEIVABLE",
+        "credit": "TRADER_PAYABLE",
+        "amountCents": 7500000,
+        "reference": "DEAL-123",
+        "createdBy": "cm1user00000000000000001",
+        "note": "تأكيد الاستلام"
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /notifications": {
+    "success": true,
+    "data": [
+      {
+        "id": "cm1ntf000000000000000001",
+        "type": "DEAL_APPROVED",
+        "title": "تم اعتماد الصفقة",
+        "message": "رقم الصفقة DEAL-123",
+        "isRead": false,
+        "createdAt": "2026-11-10T06:10:00.000Z"
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /settings/policies": {
+    "success": true,
+    "data": [
+      {
+        "key": "brokerageBps",
+        "valueJson": 200,
+        "validFrom": "2026-01-01T00:00:00.000Z",
+        "validTo": null
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /consignments": {
+    "success": true,
+    "data": [
+      {
+        "id": "cm1cons000000000000000001",
+        "status": "LISTED",
+        "weightKg": 20000,
+        "priceCents": 30000,
+        "shipmentId": "cm1ship000000000000000001"
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /reports/:name": {
+    "success": true,
+    "data": {
+      "name": "brokerage",
+      "from": "2026-11-01T00:00:00.000Z",
+      "to": "2026-11-30T23:59:59.999Z",
+      "rows": [
+        {
+          "group": "شعير",
+          "deals": 12,
+          "amountCents": 9000000,
+          "commissionCents": 180000
+        }
+      ]
+    }
+  },
+  "POST /payments/checkout": {
+    "success": true,
+    "data": {
+      "id": "cm1chk000000000000000001",
+      "shipmentId": "cm1ship000000000000000001",
+      "amountCents": 750000,
+      "currency": "usd",
+      "status": "PENDING",
+      "url": "https://checkout.stripe.com/c/pay/cs_test_example"
+    }
+  },
+  "GET /payments/checkout/:id": {
+    "success": true,
+    "data": {
+      "id": "cm1chk000000000000000001",
+      "shipmentId": "cm1ship000000000000000001",
+      "amountCents": 750000,
+      "currency": "usd",
+      "status": "COMPLETED",
+      "dealId": "cm1deal00000000000000001",
+      "paymentId": "cm1pay000000000000000001",
+      "invoiceId": "cm1inv000000000000000001"
+    }
+  },
+  "POST /payments/checkout/webhook": {
+    "success": true,
+    "data": {
+      "received": true,
+      "handled": true,
+      "id": "cm1chk000000000000000001",
+      "status": "COMPLETED"
+    }
+  },
+  "GET /invoices": {
+    "success": true,
+    "data": [
+      {
+        "id": "cm1inv000000000000000001",
+        "number": "INV-000001",
+        "dealId": "cm1deal00000000000000001",
+        "partyId": "cm1user00000000000000001",
+        "amountCents": 750000,
+        "currency": "USD",
+        "status": "PAID",
+        "paidAt": "2026-11-10T06:10:00.000Z"
+      }
+    ],
+    "meta": {
+      "page": 1,
+      "limit": 20,
+      "total": 1
+    }
+  },
+  "GET /invoices/:id": {
+    "success": true,
+    "data": {
+      "id": "cm1inv000000000000000001",
+      "number": "INV-000001",
+      "dealId": "cm1deal00000000000000001",
+      "partyId": "cm1user00000000000000001",
+      "amountCents": 750000,
+      "currency": "USD",
+      "status": "PAID",
+      "paidAt": "2026-11-10T06:10:00.000Z",
+      "lineItems": [
+        {
+          "description": "شحنة cm1ship000000000000000001",
+          "shipmentId": "cm1ship000000000000000001",
+          "amountCents": "750000"
+        }
+      ]
+    }
+  }
+}

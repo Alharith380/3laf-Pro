@@ -1,0 +1,22 @@
+.wrap { display: flex; flex-direction: column; gap: 10px; }
+.digits { display: flex; gap: clamp(6px, 1.5vw, 12px); direction: ltr; justify-content: center; }
+.digit {
+  width: clamp(40px, 11vw, 54px);
+  height: clamp(50px, 12vw, 60px);
+  border: 1px solid var(--outline);
+  border-radius: 12px;
+  background: var(--input);
+  color: var(--ink);
+  font: 700 22px var(--font-sans);
+  text-align: center;
+  outline: 0;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.digit:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(11,87,61,.14); background: var(--surface); }
+.digit.filled { border-color: var(--gold-light); background: var(--surface); }
+.digit.error { border-color: var(--danger); }
+.digit:disabled { opacity: .6; }
+.meta { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.timer { font-variant-numeric: tabular-nums; }
+.resend { border: 0; background: none; color: var(--forest); font: 700 12px var(--font-sans); padding: 4px; }
+.resend:disabled { color: #9aa398; cursor: not-allowed; }

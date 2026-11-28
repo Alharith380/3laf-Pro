@@ -1,0 +1,13 @@
+{
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "rootDir": ".",
+  "setupFiles": ["<rootDir>/setup-env.ts"],
+  "testEnvironment": "node",
+  "testRegex": ".e2e-spec.ts$",
+  "transform": {
+    "^.+\\.(t|j)s$": ["ts-jest", { "tsconfig": { "allowJs": true, "module": "commonjs" } }]
+  },
+  "transformIgnorePatterns": ["/node_modules/(?!@nestjs/jwt)"],
+  "testTimeout": 60000,
+  "maxWorkers": 1
+}

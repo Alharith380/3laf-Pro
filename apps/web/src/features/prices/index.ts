@@ -1,0 +1,1 @@
+export { PricesAdmin } from "./PricesAdmin";

@@ -1,0 +1,31 @@
+{
+  "name": "@platform/web",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "dev:demo": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:live": "node scripts/live-e2e.mjs",
+    "typecheck": "tsc --noEmit",
+    "route:parity": "node tools/scripts/route-parity.mjs"
+  },
+  "dependencies": {
+    "next": "^15.5.7",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "zod": "^4.1.13"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.1.16",
+    "@types/react-dom": "^19.1.9",
+    "jsdom": "^31.0.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.1"
+  }
+}

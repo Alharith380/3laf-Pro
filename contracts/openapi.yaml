@@ -1,0 +1,863 @@
+openapi: 3.1.0
+info:
+  title: Feed & Grain Platform API
+  version: 1.0.0
+  description: Source-of-truth API contract. Endpoint definitions are added by feature implementation.
+paths:
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      summary: طلب تسجيل حساب ميداني أو مستثمر جديد
+      description: >-
+        بالنسبة لدور INVESTOR يُطلب إضافة nationalId و iban و address و
+        requestedAmountCents (عدد صحيح بالسنتات، الحد الأدنى 5000 = 50$).
+        تُخزَّن البيانات في ملف المستثمر ويظهر الطلب للإدارة بحالة PENDING.
+      responses:
+        "200": { description: تم إنشاء الطلب وحالته PENDING }
+        "422": { description: المبلغ أقل من 50$ أو بيانات الهوية أو الآيبان غير مكتملة }
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      summary: تسجيل الدخول برقم الهاتف وكلمة المرور
+      responses:
+        "200": { description: إعادة المستخدم والتوكن }
+  /api/v1/auth/me:
+    get:
+      operationId: getCurrentUser
+      responses:
+        "200": { description: بيانات الحساب الحالي }
+    patch:
+      operationId: updateCurrentUser
+      responses:
+        "200": { description: تم تحديث الملف الشخصي }
+  /api/v1/auth/change-password:
+    post:
+      operationId: changePassword
+      responses:
+        "200": { description: تم تغيير كلمة المرور }
+  /api/v1/auth/recheck-password:
+    post:
+      operationId: recheckPassword
+      responses:
+        "200": { description: تم إعادة التحقق من كلمة المرور }
+  /api/v1/auth/resubmit:
+    post:
+      operationId: resubmitRejectedAccount
+      responses:
+        "200": { description: أعيد إرسال الطلب بحالة PENDING }
+  /api/v1/users:
+    get:
+      operationId: listUsers
+      parameters:
+        - { name: role, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: q, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: قائمة المستخدمين }
+    post:
+      operationId: createUser
+      responses:
+        "200": { description: تم إنشاء المستخدم جاهزاً }
+  /api/v1/users/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getUser
+      responses:
+        "200": { description: تفاصيل المستخدم }
+    patch:
+      operationId: updateUser
+      responses:
+        "200": { description: تم تعديل بيانات المستخدم }
+  /api/v1/users/{id}/approve:
+    post:
+      operationId: approveUser
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم اعتماد المستخدم }
+  /api/v1/users/{id}/reject:
+    post:
+      operationId: rejectUser
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم رفض الطلب }
+  /api/v1/users/{id}/reset-password:
+    post:
+      operationId: resetUserPassword
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تعيين كلمة مرور جديدة }
+  /api/v1/users/{id}/status:
+    patch:
+      operationId: updateUserStatus
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تحديث حالة الحساب }
+  /api/v1/users/{id}/activity:
+    get:
+      operationId: getUserActivity
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: سجل نشاط المستخدم }
+
+  # ── المستثمر (المستخدم العادي): رأس المال، الصفقات، الأرباح الشهرية ──
+  # المبالغ دائماً بالسنتات. نسبة ربح المستثمر 20% (2000 bps) من ربح الصفقة،
+  # وربح الصفقة = قيمة الصفقة × investorDealProfitBps ÷ 10000 (سياسة قابلة للتعديل).
+  # حصة المستثمر = رأس ماله ÷ إجمالي رأس المال وقت اعتماد الصفقة.
+  /api/v1/investors:
+    get:
+      operationId: listInvestors
+      summary: قائمة طلبات المستثمرين ومراحل استلام رأس المال
+      description: >-
+        للأدوار الإدارية فقط. FINANCE_MANAGER يرى حسابات المستثمرين (دور ميداني)
+        ولا يرى حسابات OWNER / OFFICE_MANAGER / FINANCE_MANAGER.
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: قائمة المستثمرين مع الهوية والآيبان والعنوان والمبلغ المطلوب }
+  /api/v1/investors/me:
+    get:
+      operationId: getMyInvestorProfile
+      summary: ملف المستثمر المسجّل دخولاً وملخص رأس ماله
+      responses:
+        "200": { description: البيانات الشخصية ورأس المال المقبول وإجمالي الأرباح }
+        "403": { description: الدور ليس مستثمراً }
+  /api/v1/investors/me/deals:
+    get:
+      operationId: listMyInvestorDeals
+      summary: كل صفقة دخلت أموال المستثمر بها
+      description: >-
+        تُنشأ المشاركة عند اعتماد الصفقة؛ تتضمن حصة المستثمر من صندوق رأس المال
+        وربح الصفقة ونصيبه المتوقع. تُستبعد الصفقات الملغية من الأرباح.
+      parameters:
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: قائمة الصفقات التي شارك فيها رأس مال المستثمر }
+  /api/v1/investors/me/profits:
+    get:
+      operationId: listMyInvestorProfits
+      summary: سجل أرباح المستثمر الشهرية
+      responses:
+        "200": { description: دفعات الأرباح حسب الشهر مع حالتها }
+  /api/v1/investors/profit-runs:
+    get:
+      operationId: listInvestorProfitRuns
+      summary: جميع دفعات أرباح المستثمرين مرتبة حسب الشهر
+      responses:
+        "200": { description: قائمة دفعات الأرباح وحالتها }
+    post:
+      operationId: createInvestorProfitRun
+      summary: حساب مستحقات أرباح المستثمرين لشهر واحد (YYYY-MM)
+      description: >-
+        عملية آمنة عند التكرار (idempotent) حسب الشهر. في كل صفقة معتمدة غير ملغية خلال الشهر،
+        يُحسب ربح الصفقة = قيمة الصفقة × investorDealProfitBps ÷ 10000،
+        ثم نصيب كل مستثمر = 2000 bps × حصته من الصندوق وقت اعتماد الصفقة.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [monthKey]
+              properties:
+                monthKey: { type: string, example: "2026-11" }
+      responses:
+        "200": { description: دفعة أرباح الشهر بحالة DRAFT }
+  /api/v1/investors/profit-runs/{id}:
+    get:
+      operationId: getInvestorProfitRun
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل دفعة الأرباح وبنود كل مستثمر }
+  /api/v1/investors/profit-runs/{id}/approve:
+    post:
+      operationId: approveInvestorProfitRun
+      summary: FINANCE_MANAGER يعتمد أرباح الشهر ويصرفها ويقيّدها في الدفتر
+      description: >-
+        يُنشئ قيود INVESTOR_PROFIT_EXPENSE ← INVESTOR_PROFIT_PAYABLE ثم CASH_BANK،
+        وسجلات Settlement لكل مستثمر. العملية آمنة عند التكرار ولا تتكرر عند إعادة الطلب.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: صُرفت أرباح الشهر واكتملت القيود }
+  /api/v1/investors/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getInvestor
+      responses:
+        "200": { description: تفاصيل طلب المستثمر ورأس ماله }
+  /api/v1/investors/{id}/approve:
+    post:
+      operationId: approveInvestor
+      summary: OFFICE_MANAGER يوافق على المستثمر ويؤكد استلام المبلغ
+      description: >-
+        يفعّل الحساب ويعلّم رأس المال كـ RECEIVED. لا يُقيَّد المبلغ في الدفتر
+        قبل أن تسجّله المالية عبر post-capital.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تمت الموافقة وتأكيد الاستلام }
+  /api/v1/investors/{id}/reject:
+    post:
+      operationId: rejectInvestor
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: رُفض طلب المستثمر مع سبب الرفض }
+  /api/v1/investors/{id}/post-capital:
+    post:
+      operationId: postInvestorCapital
+      summary: FINANCE_MANAGER يقيّد رأس المال المستلم في الدفتر
+      description: >-
+        قيد CASH_BANK ← INVESTOR_CAPITAL. آمن عند التكرار لكل مستثمر؛
+        ترفض إذا لم يؤكد مدير المكتب الاستلام بعد.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: أُضيف المبلغ إلى رأس المال }
+        "409": { description: لم يُؤكد استلام المبلغ بعد }
+
+  /api/v1/materials:
+    get:
+      operationId: listMaterials
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: المواد الفعالة }
+    post:
+      operationId: createMaterial
+      responses:
+        "200": { description: تمت إضافة المادة }
+  /api/v1/materials/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: updateMaterial
+      responses:
+        "200": { description: تم تعديل المادة }
+  /api/v1/materials/{id}/grades:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: createMaterialGrade
+      responses:
+        "200": { description: تمت إضافة الدرجة }
+  /api/v1/materials/{id}/grades/{gradeId}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: gradeId, in: path, required: true, schema: { type: string } }
+    patch:
+      operationId: updateMaterialGrade
+      responses:
+        "200": { description: تم تعديل الدرجة }
+  /api/v1/prices:
+    get:
+      operationId: listApprovedPrices
+      parameters:
+        - { name: materialId, in: query, required: false, schema: { type: string } }
+        - { name: gradeId, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: الأسعار المعتمدة الحالية }
+    post:
+      operationId: approvePrice
+      responses:
+        "200": { description: تم اعتماد السعر }
+  /api/v1/prices/history:
+    get:
+      operationId: getPriceHistory
+      parameters:
+        - { name: materialId, in: query, required: false, schema: { type: string } }
+        - { name: gradeId, in: query, required: false, schema: { type: string } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: سجل تغييرات الأسعار }
+  /api/v1/prices/trend:
+    get:
+      operationId: getPriceTrend
+      parameters:
+        - { name: materialId, in: query, required: false, schema: { type: string } }
+        - { name: gradeId, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: اتجاه السعر عبر الزمن }
+  /api/v1/credit:
+    get:
+      operationId: listCreditAccounts
+      responses:
+        "200": { description: سقوف الائتمان وحالات المجارش }
+  /api/v1/credit/{crusherId}:
+    parameters:
+      - { name: crusherId, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getCreditAccount
+      responses:
+        "200": { description: تفاصيل حساب الائتمان }
+    patch:
+      operationId: updateCreditLimit
+      responses:
+        "200": { description: تم تحديث سقف الائتمان }
+  /api/v1/credit/{crusherId}/freeze:
+    parameters:
+      - { name: crusherId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: freezeCreditAccount
+      responses:
+        "200": { description: تم تجميد الحساب }
+  /api/v1/settings/policies:
+    get:
+      operationId: listPolicies
+      parameters:
+        - { name: key, in: query, required: false, schema: { type: string } }
+        - { name: at, in: query, required: false, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: السياسات النافذة }
+    post:
+      operationId: createPolicy
+      responses:
+        "200": { description: تم إنشاء نسخة نافذة من السياسة }
+  /api/v1/shipments:
+    get:
+      operationId: listShipments
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: الشحنات حسب الدور والحالة }
+    post:
+      operationId: createShipment
+      responses:
+        "200": { description: تم تسجيل الشحنة وبدأ التحقق الخارجي }
+  /api/v1/shipments/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getShipment
+      responses:
+        "200": { description: تفاصيل الشحنة المعنية }
+    patch:
+      operationId: updateShipment
+      responses:
+        "200": { description: تم تعديل الشحنة قبل الاعتماد }
+  /api/v1/shipments/{id}/verify:
+    post:
+      operationId: retryShipmentVerification
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: أُعيد تشغيل التحقق }
+  /api/v1/shipments/{id}/verify-override:
+    post:
+      operationId: overrideShipmentVerification
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تجاوز التحقق بسبب قرار موثق }
+  /api/v1/shipments/{id}/review:
+    post:
+      operationId: reviewShipment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم اعتماد أو رفض الشحنة }
+  /api/v1/shipments/{id}/list:
+    post:
+      operationId: listShipmentInMarket
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم إدراج الشحنة }
+  /api/v1/shipments/{id}/relist-request:
+    post:
+      operationId: requestShipmentRelist
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: طُلبت إعادة عرض الشحنة }
+  /api/v1/shipments/{id}/relist:
+    post:
+      operationId: relistShipment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: أعيد عرض الشحنة لمدة 72 ساعة }
+  /api/v1/shipments/{id}/withdraw:
+    post:
+      operationId: withdrawShipment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: سحبت الشحنة وألغيت }
+  /api/v1/shipments/{id}/cancel:
+    post:
+      operationId: cancelShipment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم إلغاء الشحنة }
+  /api/v1/shipments/expiring:
+    get:
+      operationId: listExpiringShipments
+      responses:
+        "200": { description: الشحنات القريبة من انتهاء العرض }
+  /api/v1/media:
+    post:
+      operationId: uploadMedia
+      responses:
+        "200": { description: تم رفع الوسائط }
+  /api/v1/media/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: getMedia
+      responses:
+        "200": { description: رابط الوسائط }
+  /api/v1/health:
+    get:
+      operationId: health
+      responses:
+        "200": { description: الخدمة تعمل }
+  /api/v1/market:
+    get:
+      operationId: listMarketShipments
+      parameters:
+        - { name: materialId, in: query, required: false, schema: { type: string } }
+        - { name: gradeId, in: query, required: false, schema: { type: string } }
+        - { name: minWeightKg, in: query, required: false, schema: { type: integer } }
+        - { name: maxWeightKg, in: query, required: false, schema: { type: integer } }
+      responses:
+        "200": { description: الشحنات المعروضة }
+  /api/v1/market/{shipmentId}:
+    get:
+      operationId: getMarketShipment
+      parameters:
+        - { name: shipmentId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل شحنة السوق بلا هوية البائع }
+  /api/v1/deals/book:
+    post:
+      operationId: bookDeal
+      responses:
+        "200": { description: تم الحجز وتثبيت السعر والكمية }
+  /api/v1/deals:
+    get:
+      operationId: listDeals
+      responses:
+        "200": { description: الصفقات المعنية }
+  /api/v1/deals/{id}:
+    get:
+      operationId: getDeal
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل الصفقة }
+  /api/v1/deals/{id}/approve:
+    post:
+      operationId: approveDeal
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم اعتماد الصفقة }
+  /api/v1/deals/{id}/cancel:
+    post:
+      operationId: cancelDeal
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: المعاينة أو تنفيذ الإلغاء }
+  /api/v1/deals/{id}/statement:
+    get:
+      operationId: getDealStatement
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: ملخص الصفقة }
+  /api/v1/delivery:
+    get:
+      operationId: listDeliveries
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: dealId, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: عمليات التسليم }
+  /api/v1/delivery/{dealId}/load:
+    post:
+      operationId: recordDeliveryLoading
+      parameters:
+        - { name: dealId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تسجيل التحميل }
+  /api/v1/delivery/{dealId}/receive:
+    post:
+      operationId: receiveDelivery
+      parameters:
+        - { name: dealId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تسجيل الوزن المستلم }
+  /api/v1/delivery/{dealId}/confirm:
+    post:
+      operationId: confirmDelivery
+      parameters:
+        - { name: dealId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تأكيد الاستلام }
+  /api/v1/delivery/{dealId}/confirm-on-behalf:
+    post:
+      operationId: confirmDeliveryOnBehalf
+      parameters:
+        - { name: dealId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تأكيد الاستلام نيابة }
+  /api/v1/delivery/{dealId}:
+    get:
+      operationId: getDelivery
+      parameters:
+        - { name: dealId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل التسليم والوزنين والتفاوت }
+  /api/v1/delivery/{dealId}/preview:
+    get:
+      operationId: previewDeliveryWeight
+      parameters:
+        - { name: dealId, in: path, required: true, schema: { type: string } }
+        - { name: receivedWeightKg, in: query, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: معاينة الوزن والتفاوت }
+  /api/v1/disputes:
+    get:
+      operationId: listDisputes
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: النزاعات المعنية }
+    post:
+      operationId: openDispute
+      responses:
+        "200": { description: تم فتح النزاع }
+  /api/v1/disputes/{id}:
+    get:
+      operationId: getDispute
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل النزاع والأدلة والمبلغ المحجوز }
+  /api/v1/disputes/{id}/review:
+    post:
+      operationId: reviewDispute
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم اتخاذ قرار النزاع }
+  /api/v1/disputes/{id}/evidence:
+    post:
+      operationId: addDisputeEvidence
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم إضافة دليل نزاع }
+  /api/v1/disputes/{id}/reopen-window:
+    post:
+      operationId: reopenDisputeWindow
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: أُعيدت فتح المهلة }
+  /api/v1/ledger/accounts:
+    get:
+      operationId: listLedgerAccounts
+      responses:
+        "200": { description: شجرة حسابات الدفتر }
+  /api/v1/ledger/entries:
+    get:
+      operationId: listLedgerEntries
+      parameters:
+        - { name: account, in: query, required: false, schema: { type: string } }
+        - { name: reference, in: query, required: false, schema: { type: string } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: القيود القراءة فقط }
+  /api/v1/ledger/balance:
+    get:
+      operationId: getLedgerBalance
+      responses:
+        "200": { description: رصيد حساب الدفتر }
+  /api/v1/ledger/statement:
+    get:
+      operationId: getLedgerStatement
+      responses:
+        "200": { description: كشف حساب طرف }
+  /api/v1/ledger/reverse:
+    post:
+      operationId: reverseLedgerEntry
+      responses:
+        "200": { description: تم إنشاء قيد عكسي }
+  /api/v1/payments:
+    get:
+      operationId: listPayments
+      parameters:
+        - { name: partyId, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: الدفعات المسجلة }
+    post:
+      operationId: recordPayment
+      responses:
+        "200": { description: تم تسجيل الدفعة كقيد معلق }
+  /api/v1/payments/{id}:
+    get:
+      operationId: getPayment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل الدفعة ومرفقها }
+  /api/v1/payments/{id}/confirm:
+    post:
+      operationId: confirmPayment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تأكيد الدفعة اليدوية }
+  /api/v1/payments/{id}/result:
+    post:
+      operationId: recordPaymentResult
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تسجيل نتيجة الدفع الإلكتروني }
+  /api/v1/payments/suspense:
+    get:
+      operationId: listSuspensePayments
+      responses:
+        "200": { description: الدفعات المجهولة في الحساب المعلق }
+  /api/v1/commissions:
+    get:
+      operationId: listCommissions
+      parameters:
+        - { name: type, in: query, required: false, schema: { type: string } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: سجل العمولات }
+  /api/v1/commissions/rates:
+    get:
+      operationId: getCommissionRates
+      responses:
+        "200": { description: النسب الحالية }
+    patch:
+      operationId: updateCommissionRates
+      responses:
+        "200": { description: تم تحديث النسب }
+  /api/v1/commissions/rates/history:
+    get:
+      operationId: getCommissionRateHistory
+      responses:
+        "200": { description: سجل تغيير النسب }
+  /api/v1/settlements:
+    get:
+      operationId: listSettlements
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: dueDate, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: جدول التسويات }
+  /api/v1/settlements/dues:
+    get:
+      operationId: listSettlementDues
+      responses:
+        "200": { description: المستحقات لكل طرف }
+  /api/v1/settlements/{id}:
+    get:
+      operationId: getSettlement
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل التسوية والكشوفات }
+  /api/v1/settlements/{id}/execute:
+    post:
+      operationId: executeSettlement
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: نفذت التسوية أو أُجلت للتجميد }
+  /api/v1/settlements/{id}/approve:
+    post:
+      operationId: approveSettlement
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: وافق المالك على التسوية }
+  /api/v1/settlements/{id}/statements:
+    get:
+      operationId: getSettlementStatements
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: كشوف حساب أطراف التسوية }
+  /api/v1/me/payout-account:
+    post:
+      operationId: changePayoutAccount
+      responses:
+        "200": { description: تم تغيير حساب الاستلام وبدء نافذة التجنيد }
+  /api/v1/farmers:
+    get:
+      operationId: listFarmers
+      responses:
+        "200": { description: الفلاحون }
+    post:
+      operationId: createFarmer
+      responses:
+        "200": { description: تم إضافة الفلاح وربطه بحالب }
+  /api/v1/farmers/me/account:
+    get:
+      operationId: getMyFarmerAccount
+      responses:
+        "200": { description: حساب الفلاح المسجّل دخولاً — يُحلّ userId إلى سجل الفلاح على الخادم }
+        "403": { description: الدور ليس فلاحاً }
+  /api/v1/farmers/{id}/account:
+    get:
+      operationId: getFarmerAccount
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: حساب الفلاح والدين والرصيد السالب إن وجد }
+  /api/v1/farmers/feed-requests:
+    post:
+      operationId: createFarmerFeedRequest
+      responses:
+        "200": { description: تم إرسال طلب الأعلاف }
+  /api/v1/farmers/aggregated-orders:
+    get:
+      operationId: listAggregatedFarmerOrders
+      responses:
+        "200": { description: الطلبات المجمعة للفلاحين }
+  /api/v1/guarantees:
+    get:
+      operationId: listGuarantees
+      responses:
+        "200": { description: عقود الكفالة }
+    post:
+      operationId: createGuarantee
+      responses:
+        "200": { description: تم إنشاء عقد الكفالة كمسودة }
+  /api/v1/guarantees/{id}:
+    get:
+      operationId: getGuarantee
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل عقد الكفالة }
+  /api/v1/guarantees/{id}/sign:
+    post:
+      operationId: signGuarantee
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم توقيع العقد وتفعيله }
+  /api/v1/guarantees/{id}/collect:
+    post:
+      operationId: collectGuaranteeDebt
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تحصيل دين الفلاح }
+  /api/v1/guarantees/{id}/call:
+    post:
+      operationId: callGuarantee
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تفعيل الكفالة عند العجز }
+  /api/v1/consignments:
+    get:
+      operationId: listConsignments
+      responses:
+        "200": { description: عمليات البيع بالأمانة }
+    post:
+      operationId: createConsignment
+      responses:
+        "200": { description: تم تسليم المحصول بالأمانة }
+  /api/v1/consignments/{id}:
+    get:
+      operationId: getConsignment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تفاصيل الأمانة }
+  /api/v1/consignments/{id}/list:
+    post:
+      operationId: listConsignment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: عُرضت الأمانة للبيع }
+  /api/v1/consignments/{id}/settle:
+    post:
+      operationId: settleConsignment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تمت تسوية الأمانة }
+  /api/v1/notifications:
+    get:
+      operationId: listNotifications
+      parameters:
+        - { name: unread, in: query, required: false, schema: { type: boolean } }
+      responses:
+        "200": { description: إشعارات الحساب }
+  /api/v1/notifications/{id}/read:
+    patch:
+      operationId: markNotificationRead
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: تم تعليم الإشعار كمقروء }
+  /api/v1/notifications/read-all:
+    patch:
+      operationId: markAllNotificationsRead
+      responses:
+        "200": { description: تم تعليم كل الإشعارات كمقروءة }
+  /api/v1/reports/dashboard:
+    get:
+      operationId: getReportsDashboard
+      responses:
+        "200": { description: مؤشرات لوحة التقارير }
+  /api/v1/reports/{name}:
+    get:
+      operationId: getReport
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: groupBy, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: بيانات التقرير }
+  /api/v1/reports/{name}/export:
+    get:
+      operationId: exportReport
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: format, in: query, required: false, schema: { enum: [csv] } }
+      responses:
+        "200": { description: تصدير التقرير }
+  /api/v1/audit-logs:
+    get:
+      operationId: listAuditLogs
+      parameters:
+        - { name: userId, in: query, required: false, schema: { type: string } }
+        - { name: entityType, in: query, required: false, schema: { type: string } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: سجل التدقيق للإدارة }
+  /api/v1/admin/name-views:
+    post:
+      operationId: recordNameView
+      responses:
+        "200": { description: تم تسجيل مشاهدة هوية الطرف }

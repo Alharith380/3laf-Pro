@@ -1,0 +1,22 @@
+.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--surface); background: none; border: 0; padding: 0; text-align: right; }
+.mark { flex: none; display: block; object-fit: contain; }
+.markFallback {
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--golden);
+  color: var(--deep);
+  font: 700 18px/1 var(--font-sans);
+}
+.full { display: block; width: auto; max-width: 100%; object-fit: contain; }
+.words { display: flex; flex-direction: column; gap: 3px; }
+.name { font: 700 26px/1.1 var(--font-sans); letter-spacing: 0; unicode-bidi: isolate; }
+.name span { color: var(--golden); }
+.sub { font-size: 11px; color: rgba(255, 255, 255, .78); }
+.compact .name { font-size: 21px; }
+.compact .sub { font-size: 10px; }
+.dark { color: var(--ink); }
+.dark .sub { color: var(--muted); }
+.dark .name span { color: var(--forest); }
+.inline { flex-direction: row; align-items: center; }

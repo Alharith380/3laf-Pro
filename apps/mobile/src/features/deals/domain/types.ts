@@ -1,0 +1,3 @@
+export interface MarketShipment { id: string; material: { name: string; grade?: string }; expectedWeightKg: number; priceCents: number; traderLabel?: string; deliveryZone?: string; deliveryAddress?: string; }
+export interface Deal { id: string; shipmentId: string; status: string; lockedPriceCents: number; lockedWeightKg: number; buyerLabel?: string; traderLabel?: string; expiresAt?: string; createdAt?: string; material?: { name: string; grade?: string }; }
+export interface BookDealData { dealId: string; shipmentId: string; status: string; lockedPriceCents: number; lockedWeightKg: number; buyerLabel?: string; expiresAt?: string; }

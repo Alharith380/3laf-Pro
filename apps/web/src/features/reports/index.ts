@@ -1,0 +1,1 @@
+export { default as ReportsAdmin } from "./ReportsAdmin";

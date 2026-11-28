@@ -1,0 +1,72 @@
+.field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.label { color: var(--ink); font: 700 13px var(--font-sans); }
+.optional { color: var(--muted); font-weight: 400; font-size: 11px; }
+.required { color: var(--danger); margin-inline-start: 3px; }
+
+.control {
+  width: 100%;
+  min-height: 48px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 10px 14px;
+  font: 500 15px var(--font-sans);
+  outline: 0;
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
+}
+.control::placeholder { color: var(--muted); }
+.control:hover:not(:disabled) { border-color: var(--forest); }
+.control:focus { border-color: var(--forest); box-shadow: 0 0 0 3px rgba(70, 112, 72, .16); background: var(--surface); }
+.control:disabled { opacity: .65; cursor: not-allowed; }
+.control[aria-invalid="true"] {
+  border: 2px solid var(--danger);
+  box-shadow: 0 0 0 3px rgba(155, 47, 37, .12);
+  animation: fieldShake 280ms ease-in-out;
+}
+@keyframes fieldShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(5px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(2px); }
+}
+
+.affix { position: relative; display: block; }
+.affix .control { padding-inline-end: 44px; }
+.affixButton {
+  position: absolute;
+  inset-inline-end: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+}
+.affixButton:hover { background: rgba(70, 112, 72, .1); color: var(--forest); }
+
+.hint { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.error { display: flex; align-items: center; gap: 6px; color: var(--danger); font-size: 12px; font-weight: 700; }
+.error svg { flex: none; }
+
+.strength { display: flex; gap: 5px; margin-top: 2px; }
+.strength i { height: 4px; flex: 1; border-radius: 4px; background: var(--line); }
+.strength i.on { background: var(--warning); }
+.strength i.good { background: var(--success); }
+
+.checkboxRow { display: flex; align-items: flex-start; gap: 9px; color: var(--ink); font-size: 12px; line-height: 1.7; }
+.checkboxRow input { width: 17px; height: 17px; margin-top: 2px; accent-color: var(--forest); flex: none; }
+
+/* 16px prevents mobile browser zoom on focused inputs. */
+@media (max-width: 820px) {
+  .control { font-size: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .control { animation: none; }
+}

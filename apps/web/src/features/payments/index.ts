@@ -1,0 +1,1 @@
+export { default as PaymentsAdmin } from "./PaymentsAdmin";

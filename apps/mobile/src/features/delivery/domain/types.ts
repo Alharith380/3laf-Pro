@@ -1,0 +1,2 @@
+export interface Delivery { dealId: string; loadedWeightKg: number; receivedWeightKg?: number; toleranceBps: number; differenceKg?: number; withinTolerance?: boolean; status: string; autoConfirmAt?: string; accountingWeightKg?: number; }
+export interface WeightPreview { dealId: string; expectedWeightKg: number; loadedWeightKg: number; receivedWeightKg: number; differenceKg: number; toleranceKg: number; withinTolerance: boolean; wouldOpenDispute: boolean; estimatedHoldCents: number; accountingWeightKg: number; }

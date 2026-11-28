@@ -1,0 +1,5 @@
+{
+  "name": "feed-and-grain-platform",
+  "private": true,
+  "packageManager": "pnpm@12.18.0"
+}
