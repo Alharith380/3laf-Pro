@@ -11,7 +11,7 @@ on port `5432`, user/password `postgres` / `postgres`, and keeps its data in
 npm install
 npm run db:local          # leave this terminal running; creates feed_grain + feed_grain_test
 npm run prisma:deploy     # applies all migrations to feed_grain
-npm run db:seed           # dev seed data (admin password: Admin#1234)
+npm run db:seed           # dev seed data (see `prisma/seed.ts`)
 ```
 
 For the test database, migrations are applied once with an explicit URL:

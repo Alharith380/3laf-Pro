@@ -13,3 +13,20 @@ coverage/
 .env.*
 !.env.example
 *.log
+
+# local embedded PostgreSQL data (npm run db:local)
+**/.local-db/
+
+# runtime uploads (kept empty in git)
+apps/backend/api/uploads/*
+!apps/backend/api/uploads/.gitkeep
+
+# build output
+apps/mobile/dist-mobile/
+*.tsbuildinfo
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
