@@ -9,7 +9,8 @@ module.exports = {
     '^.+\\.(t|j)s$': ['ts-jest', { tsconfig: { allowJs: true, module: 'commonjs' } }],
   },
   // @nestjs/jwt v12 ships as ESM; let ts-jest compile it to CommonJS.
-  transformIgnorePatterns: ['/node_modules/(?!@nestjs/jwt)'],
+  // Also allow pnpm nested node_modules paths.
+  transformIgnorePatterns: ['/node_modules/(?!.*@nestjs[/+]jwt)'],
   collectCoverageFrom: ['**/*.ts'],
   coverageDirectory: '../coverage',
   testTimeout: 30000,
