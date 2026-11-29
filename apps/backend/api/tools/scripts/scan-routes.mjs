@@ -1,9 +1,30 @@
-import { readFileSync, readdirSync, statSync } from 'fs';
-import { join, relative } from 'path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
+import { join } from 'path';
 
 const root = process.cwd();
-const docs = join(root, '..', 'ENDPOINTS (2).md');
 const src = join(root, 'src');
+
+function resolveEndpointsDoc() {
+  const candidates = [
+    join(root, '..', 'ENDPOINTS.md'),
+    join(root, '..', 'ENDPOINTS (2).md'),
+    join(root, '..', '..', 'ENDPOINTS.md'),
+    join(root, '..', '..', 'ENDPOINTS (2).md'),
+    join(root, '..', '..', '..', 'ENDPOINTS.md'),
+    join(root, '..', '..', '..', 'ENDPOINTS (2).md'),
+    join(root, '..', '..', '..', 'apps', 'mobile', 'ENDPOINTS.md'),
+    join(root, '..', '..', '..', 'apps', 'mobile', 'ENDPOINTS (2).md'),
+    join(root, '..', '..', '..', 'apps', 'backend', 'ENDPOINTS.md'),
+    join(root, '..', '..', '..', 'apps', 'backend', 'ENDPOINTS (2).md'),
+  ];
+  const found = candidates.find((p) => existsSync(p));
+  if (!found) {
+    throw new Error(`ENDPOINTS doc not found. Tried: ${candidates.join(', ')}`);
+  }
+  return found;
+}
+
+const docs = resolveEndpointsDoc();
 
 function walk(dir) {
   return readdirSync(dir).flatMap((entry) => {

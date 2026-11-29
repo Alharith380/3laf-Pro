@@ -614,6 +614,7 @@ export interface VehicleCheckPort {
 |---|---|---|---|
 | GET | `/farmers` | الإدارة + COLLECTOR | الفلاحون |
 | POST | `/farmers` | OFFICE_MANAGER | إضافة فلاح وربطه بحالب `{ "userId": "..", "collectorId": ".." }` (FRM-2) |
+| GET | `/farmers/me/account` | FARMER | حساب الفلاح الحالي (يُحل server-side من التوكن، دون farmerId) |
 | GET | `/farmers/:id/account` | الإدارة + الفلاح + الحالب | الحساب المالي والدين، **مع إمكانية الرصيد السالب** (FRM-1) |
 | POST | `/farmers/feed-requests` | FARMER | طلب أعلف `{ "materialId": "..", "gradeId": "..", "weightKg": 500 }` (FRM-1) |
 | GET | `/farmers/aggregated-orders` | OFFICE_MANAGER, COLLECTOR | طلبات مجمعة حتى تكتمل شاحنة (FRM-3) |
@@ -782,6 +783,42 @@ export interface VehicleCheckPort {
 \*\*\* نيابةً عن المجرشة بسبب مكتوب (DLV-5).
 \*\*\*\* OWNER مباشرة، أو OFFICE_MANAGER بموافقة المالك مسجَّلة + سبب في `audit` (DSP-6).
 \*\*\*\*\* فوق سقف يحدّده (STL-3).
+
+
+---
+
+## 20. 📦 امتدادات منفذة ومعتمدة (OpenAPI)
+
+> هذه المسارات منفذة في الباك ومعتمدة في `apps/backend/contracts/openapi.yaml` وبوابة العقد. تُدرج هنا لإغلاق انحراف `ENDPOINTS.md` حتى تُدمج تفصيلياً في الأقسام الرئيسية.
+
+### المستثمرون `/investors` (INV)
+| Method | Path | الدور | الوصف |
+|---|---|---|---|
+| GET | `/investors` | OWNER, OFFICE_MANAGER, FINANCE_MANAGER | قائمة المستثمرين، تصفية `?status=` |
+| GET | `/investors/me` | INVESTOR | ملف المستثمر الحالي |
+| GET | `/investors/me/deals` | INVESTOR | صفقات المستثمر الحالي |
+| GET | `/investors/me/profits` | INVESTOR | أرباح المستثمر |
+| GET | `/investors/profit-runs` | OWNER, OFFICE_MANAGER, FINANCE_MANAGER | دورات احتساب الأرباح |
+| POST | `/investors/profit-runs` | OWNER, FINANCE_MANAGER | إنشاء دورة أرباح شهرية `{ "monthKey": "YYYY-MM" }` (Idempotency-Key مدعوم) |
+| GET | `/investors/profit-runs/:id` | OWNER, OFFICE_MANAGER, FINANCE_MANAGER | تفاصيل دورة أرباح |
+| POST | `/investors/profit-runs/:id/approve` | FINANCE_MANAGER | اعتماد/صرف دورة أرباح (Idempotency-Key مدعوم) |
+| GET | `/investors/:id` | OWNER, OFFICE_MANAGER, FINANCE_MANAGER | تفاصيل مستثمر |
+| POST | `/investors/:id/approve` | OFFICE_MANAGER | اعتماد مستثمر (Idempotency-Key مدعوم) |
+| POST | `/investors/:id/reject` | OFFICE_MANAGER | رفض مستثمر `{ "reason": "..." }` (Idempotency-Key مدعوم) |
+| POST | `/investors/:id/post-capital` | FINANCE_MANAGER | ترحيل رأس مال للدفتر (Idempotency-Key مدعوم) |
+
+### الفواتير `/invoices`
+| Method | Path | الدور | الوصف |
+|---|---|---|---|
+| GET | `/invoices?partyId=&status=&page=&limit=` | الإدارة + FARMER/TRADER/INVESTOR/CRUSHER (party-scope) | قائمة الفواتير |
+| GET | `/invoices/:id` | الإدارة + الأطراف المعنية (party-scope) | تفاصيل فاتورة |
+
+### الدفع الإلكتروني `/payments/checkout`
+| Method | Path | الدور | الوصف |
+|---|---|---|---|
+| POST | `/payments/checkout` | FARMER, TRADER, INVESTOR, CRUSHER | إنشاء جلسة Stripe Checkout لشحنة `{ "shipmentId": "..." }` (يتطلب `Idempotency-Key`) |
+| GET | `/payments/checkout/:id` | المشتري + OWNER, OFFICE_MANAGER, FINANCE_MANAGER | حالة جلسة checkout |
+| POST | `/payments/checkout/webhook` | عام (Stripe signature) | Webhook موقّع من Stripe؛ التكرار يُعالج بدلالة حدث/حالة الدفع، وليس بترويسة Idempotency-Key |
 
 ---
 
