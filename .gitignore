@@ -1,4 +1,4 @@
-node_modules/
+﻿node_modules/
 **/node_modules/
 .pnpm-store/
 .next/
@@ -30,3 +30,7 @@ apps/mobile/dist-mobile/
 Thumbs.db
 .vscode/
 .idea/
+
+# Workspace-local artifacts
+ui/
+apps/backend/api/pnpm-lock.yaml
