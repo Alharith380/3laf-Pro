@@ -27,6 +27,9 @@ jobs:
         run: pnpm install --frozen-lockfile=false
         working-directory: .
 
+      - name: Generate Prisma client
+        run: pnpm exec prisma generate
+
       - name: TypeScript
         run: pnpm exec tsc --noEmit --pretty false
 
@@ -83,4 +86,4 @@ jobs:
         run: pnpm exec prisma migrate deploy
 
       - name: Contract tests
-        run: pnpm run test:contract --if-present
+        run: pnpm run test:contract
