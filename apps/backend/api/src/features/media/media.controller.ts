@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   UseGuards,
@@ -40,12 +41,16 @@ export class MediaController {
 
   @Post()
   @Roles(...ALL)
-  upload(@CurrentUser() user: AuthUser, @Body(new ValidationPipe(uploadSchema)) body: {
-    url?: string;
-    fileName?: string;
-    contentBase64?: string;
-  }) {
-    return this.media.upload(body, user.id);
+  upload(
+    @CurrentUser() user: AuthUser,
+    @Body(new ValidationPipe(uploadSchema)) body: {
+      url?: string;
+      fileName?: string;
+      contentBase64?: string;
+    },
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.media.upload(body, user.id, idempotencyKey);
   }
 
   @Get(':id')

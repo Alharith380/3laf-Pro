@@ -13,6 +13,7 @@ import { LedgerService } from '../ledger';
 import { SettingsService } from '../settings';
 import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-query';
 import { skipOf, pageOf } from '../../shared/application/pagination';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 /**
  * Settlements (B2 · Sprint 6).
@@ -29,6 +30,7 @@ export class SettlementsService {
     private readonly prisma: PrismaService,
     private readonly ledger: LedgerService,
     private readonly settings: SettingsService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   async list(query: {
@@ -118,8 +120,12 @@ export class SettlementsService {
     id: string,
     actorId: string,
     txOverride?: Tx,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const run = async (tx: Tx): Promise<Record<string, unknown>> => {
+    const run = async (
+      tx: Tx,
+      store?: (response: Record<string, unknown>) => Promise<void>,
+    ): Promise<Record<string, unknown>> => {
       const db = asPrisma(tx);
       const rows = await db.$queryRaw<
         {
@@ -175,13 +181,15 @@ export class SettlementsService {
               } as never,
             },
           });
-          return {
+          const res = {
             id,
             status: 'DEFERRED',
             deferredReason: 'صرف مستحقك مؤجل حتى انتهاء تجميد تغيير الحساب',
             deferredUntil: freezeEnd,
             amountCents: s.amountCents,
           };
+          if (store) await store(res);
+          return res;
         }
       }
 
@@ -254,41 +262,65 @@ export class SettlementsService {
           } as never,
         },
       });
-      return {
+      const res = {
         id,
         status: 'EXECUTED',
         entryId,
         amountCents: s.amountCents,
       };
+      if (store) await store(res);
+      return res;
     };
 
     if (txOverride) return run(txOverride);
-    return this.prisma.$transaction((tx) => run(tx as unknown as Tx));
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'settlements.execute', id, actorId },
+      async ({ store }) =>
+        this.prisma.$transaction((tx) =>
+          run(tx as unknown as Tx, (res) => store(asPrisma(tx as any), res)),
+        ),
+    );
   }
 
   /** POST /settlements/:id/approve — OWNER for amounts above the cap (STL-3). */
-  async approve(id: string, actorId: string): Promise<Record<string, unknown>> {
-    const s = await this.prisma.settlement.findUnique({ where: { id } });
-    if (!s) throw new DomainError('NOT_FOUND', 'التسوية غير موجودة');
-    if (s.status === 'EXECUTED') {
-      throw new DomainError('INVALID_TRANSITION', 'التسوية منفّذة مسبقاً');
-    }
-    const updated = await this.prisma.settlement.update({
-      where: { id },
-      data: { approvedBy: actorId, approvedAt: new Date(), status: 'IN_REVIEW' },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'OWNER',
-        entityType: 'Settlement',
-        entityId: id,
-        action: 'settlement.approved',
-        before: { status: s.status } as never,
-        after: { status: updated.status, amountCents: s.amountCents.toString() } as never,
+  async approve(
+    id: string,
+    actorId: string,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'settlements.approve', id, actorId },
+      async ({ store }) => {
+        const res = await this.prisma.$transaction(async (tx) => {
+          const s = await tx.settlement.findUnique({ where: { id } });
+          if (!s) throw new DomainError('NOT_FOUND', 'التسوية غير موجودة');
+          if (s.status === 'EXECUTED') {
+            throw new DomainError('INVALID_TRANSITION', 'التسوية منفّذة مسبقاً');
+          }
+          const next = await tx.settlement.update({
+            where: { id },
+            data: { approvedBy: actorId, approvedAt: new Date(), status: 'IN_REVIEW' },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'OWNER',
+              entityType: 'Settlement',
+              entityId: id,
+              action: 'settlement.approved',
+              before: { status: s.status } as never,
+              after: { status: next.status, amountCents: s.amountCents.toString() } as never,
+            },
+          });
+          const view = this.view(next);
+          await store(tx, view);
+          return view;
+        });
+        return res;
       },
-    });
-    return this.view(updated);
+    );
   }
 
   /** GET /settlements/:id/statements — per-party statements (STL-4). */
@@ -304,58 +336,70 @@ export class SettlementsService {
   async changePayoutAccount(
     userId: string,
     input: { account: string; password: string },
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const { verifyPassword } = await import('../../shared/infrastructure/crypto');
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user || !(await verifyPassword(user.passwordHash, input.password))) {
-      throw new DomainError(
-        'PASSWORD_RECHECK_REQUIRED',
-        'يلزم إدخال كلمة المرور مجدداً',
-      );
-    }
-    const freezeHours = await this.settings.getNumber('payoutFreezeHours');
-    const now = new Date();
-    const freezeEnd = new Date(now.getTime() + freezeHours * 3_600_000);
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'settlements.changePayoutAccount', userId, account: input.account },
+      async ({ store }) => {
+        const { verifyPassword } = await import('../../shared/infrastructure/crypto');
+        const user = await this.prisma.user.findUnique({ where: { id: userId } });
+        if (!user || !(await verifyPassword(user.passwordHash, input.password))) {
+          throw new DomainError(
+            'PASSWORD_RECHECK_REQUIRED',
+            'يلزم إدخال كلمة المرور مجدداً',
+          );
+        }
+        const freezeHours = await this.settings.getNumber('payoutFreezeHours');
+        const now = new Date();
+        const freezeEnd = new Date(now.getTime() + freezeHours * 3_600_000);
 
-    // Payouts inside the window flip to DEFERRED (no entry, amount kept).
-    await this.prisma.settlement.updateMany({
-      where: {
-        partyId: userId,
-        status: 'SCHEDULED',
-        dueDate: { lte: freezeEnd },
-      },
-      data: {
-        status: 'DEFERRED',
-        deferredReason: 'صرف مستحقك مؤجل حتى انتهاء تجميد تغيير الحساب',
-        deferredUntil: freezeEnd,
-      },
-    });
-
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { payoutAccount: input.account, payoutChangedAt: now },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId: userId,
-        actorRole: user.role,
-        entityType: 'User',
-        entityId: userId,
-        action: 'payout-account.changed',
-        before: { payoutAccount: maskAccount(user.payoutAccount) } as never,
-        after: {
+        const res = {
           payoutAccount: maskAccount(input.account),
-          frozenUntil: freezeEnd.toISOString(),
-        } as never,
-        reason: 'تغيير حساب الاستلام',
-      },
-    });
+          frozenUntil: freezeEnd,
+          message: 'تم تغيير حساب الاستلام، ويُجمَّد الصرف 24 ساعة',
+        };
 
-    return {
-      payoutAccount: maskAccount(input.account),
-      frozenUntil: freezeEnd,
-      message: 'تم تغيير حساب الاستلام، ويُجمَّد الصرف 24 ساعة',
-    };
+        await this.prisma.$transaction(async (tx) => {
+          // Payouts inside the window flip to DEFERRED (no entry, amount kept).
+          await tx.settlement.updateMany({
+            where: {
+              partyId: userId,
+              status: 'SCHEDULED',
+              dueDate: { lte: freezeEnd },
+            },
+            data: {
+              status: 'DEFERRED',
+              deferredReason: 'صرف مستحقك مؤجل حتى انتهاء تجميد تغيير الحساب',
+              deferredUntil: freezeEnd,
+            },
+          });
+
+          await tx.user.update({
+            where: { id: userId },
+            data: { payoutAccount: input.account, payoutChangedAt: now },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId: userId,
+              actorRole: user.role,
+              entityType: 'User',
+              entityId: userId,
+              action: 'payout-account.changed',
+              before: { payoutAccount: maskAccount(user.payoutAccount) } as never,
+              after: {
+                payoutAccount: maskAccount(input.account),
+                frozenUntil: freezeEnd.toISOString(),
+              } as never,
+              reason: 'تغيير حساب الاستلام',
+            },
+          });
+          await store(tx, res);
+        });
+
+        return res;
+      },
+    );
   }
 
   /**
@@ -388,24 +432,26 @@ export class SettlementsService {
       take: 100,
     });
     for (const s of due) {
-      const already = await this.prisma.outboxEvent.findFirst({
-        where: {
-          eventType: EVENTS.settlementDue,
-          payload: { equals: { settlementId: s.id } },
-        },
-      });
-      if (!already) {
-        await this.prisma.outboxEvent.create({
-          data: {
+      await this.prisma.$transaction(async (tx) => {
+        const already = await tx.outboxEvent.findFirst({
+          where: {
             eventType: EVENTS.settlementDue,
-            payload: {
-              settlementId: s.id,
-              partyId: s.partyId,
-              amountCents: s.amountCents.toString(),
-            } as never,
+            payload: { equals: { settlementId: s.id } },
           },
         });
-      }
+        if (!already) {
+          await tx.outboxEvent.create({
+            data: {
+              eventType: EVENTS.settlementDue,
+              payload: {
+                settlementId: s.id,
+                partyId: s.partyId,
+                amountCents: s.amountCents.toString(),
+              } as never,
+            },
+          });
+        }
+      });
     }
     return { created: due.length, reactivated: reactivated.count };
   }

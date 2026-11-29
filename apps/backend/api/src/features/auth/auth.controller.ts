@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Patch,
   Post,
   Req,
@@ -25,27 +26,36 @@ export class AuthController {
 
   @Public()
   @Post('register')
-  register(@Body() body: Record<string, unknown>) {
-    return this.auth.register({
-      fullName: String(body.fullName ?? ''),
-      phone: String(body.phone ?? ''),
-      password: String(body.password ?? ''),
-      role: String(body.role ?? ''),
-      companyName: body.companyName ? String(body.companyName) : undefined,
-      nationalId: body.nationalId ? String(body.nationalId) : undefined,
-      iban: body.iban ? String(body.iban) : undefined,
-      address: body.address ? String(body.address) : undefined,
-      requestedAmountCents:
-        body.requestedAmountCents === undefined || body.requestedAmountCents === null
-          ? undefined
-          : BigInt(String(body.requestedAmountCents)),
-    });
+  register(
+    @Body() body: Record<string, unknown>,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.auth.register(
+      {
+        fullName: String(body.fullName ?? ''),
+        phone: String(body.phone ?? ''),
+        password: String(body.password ?? ''),
+        role: String(body.role ?? ''),
+        companyName: body.companyName ? String(body.companyName) : undefined,
+        nationalId: body.nationalId ? String(body.nationalId) : undefined,
+        iban: body.iban ? String(body.iban) : undefined,
+        address: body.address ? String(body.address) : undefined,
+        requestedAmountCents:
+          body.requestedAmountCents === undefined || body.requestedAmountCents === null
+            ? undefined
+            : BigInt(String(body.requestedAmountCents)),
+      },
+      idempotencyKey,
+    );
   }
 
   @Public()
   @Post('login')
-  login(@Body() body: { phone: string; password: string }) {
-    return this.auth.login(body);
+  login(
+    @Body() body: { phone: string; password: string },
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.auth.login(body, idempotencyKey);
   }
 
   @Get('me')
@@ -62,11 +72,13 @@ export class AuthController {
   changePassword(
     @CurrentUser() user: AuthUser,
     @Body() body: { currentPassword: string; newPassword: string },
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     return this.auth.changePassword(
       user.id,
       body.currentPassword,
       body.newPassword,
+      idempotencyKey,
     );
   }
 
@@ -75,20 +87,29 @@ export class AuthController {
     @CurrentUser() user: AuthUser,
     @Body() body: { password: string },
     @Req() req: Request,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    const result = await this.auth.recheckPassword(user.id, body.password);
+    const result = await this.auth.recheckPassword(user.id, body.password, idempotencyKey);
     req.passwordRecheckedAt = Date.now();
     return result;
   }
 
   /** REJECTED accounts only — locked to this endpoint until PENDING. */
   @Post('resubmit')
-  resubmit(@CurrentUser() user: AuthUser, @Body() body: Record<string, string>) {
-    return this.auth.resubmit(user.id, {
-      fullName: body.fullName,
-      phone: body.phone,
-      companyName: body.companyName,
-    });
+  resubmit(
+    @CurrentUser() user: AuthUser,
+    @Body() body: Record<string, string>,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.auth.resubmit(
+      user.id,
+      {
+        fullName: body.fullName,
+        phone: body.phone,
+        companyName: body.companyName,
+      },
+      idempotencyKey,
+    );
   }
 
 }

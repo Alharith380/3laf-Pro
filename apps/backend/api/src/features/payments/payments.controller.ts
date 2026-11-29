@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   Query,
@@ -80,8 +81,9 @@ export class PaymentsController {
       note?: string;
     },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.payments.create(body, user.id);
+    return this.payments.create(body, user.id, idempotencyKey);
   }
 
   @Get(':id')
@@ -92,8 +94,12 @@ export class PaymentsController {
 
   @Post(':id/confirm')
   @Roles('FINANCE_MANAGER')
-  confirm(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.payments.confirm(id, user.id);
+  confirm(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.payments.confirm(id, user.id, idempotencyKey);
   }
 
   @Post(':id/result')
@@ -103,7 +109,8 @@ export class PaymentsController {
     @Body(new ValidationPipe(resultSchema))
     body: { status: 'PENDING' | 'CONFIRMED' | 'FAILED' | 'UNKNOWN'; resultRef?: string; failureCode?: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.payments.recordResult(id, body, user.id);
+    return this.payments.recordResult(id, body, user.id, idempotencyKey);
   }
 }

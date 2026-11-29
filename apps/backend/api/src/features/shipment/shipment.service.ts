@@ -22,6 +22,7 @@ import {
   VehicleCheckAdapter,
 } from './infrastructure/adapters/vehicle-check.adapter';
 import { VehicleCheckResult } from './application/ports/vehicle-check.port';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
 const VERIFIED = ['VERIFIED', 'OVERRIDE'];
@@ -66,6 +67,7 @@ export class ShipmentService {
     private readonly outbox: OutboxWriterImpl,
     private readonly vehicleCheck: VehicleCheckAdapter,
     private readonly pseudonym: PseudonymService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   async list(
@@ -137,69 +139,136 @@ export class ShipmentService {
       deliveryAddress?: string;
     },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!input.plateNumber?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'رقم اللوحة مطلوب', [
-        { path: 'plateNumber' },
-      ]);
+    const key = idempotencyKey?.trim();
+    const requestPayload = { action: 'shipments.create', ...input, actorId: caller.id };
+    const requestHash = key ? this.idempotency.hash(requestPayload) : '';
+    if (key) {
+      const cached = await this.idempotency.get(key);
+      if (cached) {
+        this.idempotency.assertSame(cached.requestHash, requestHash);
+        const err = (cached.responseJson as any)?.__idempotencyError;
+        if (err) throw new DomainError(err.code, err.message, err.details ?? [], err.status ?? 409);
+        return cached.responseJson as Record<string, unknown>;
+      }
     }
-    const weight = Weight.fromKg(input.expectedWeightKg);
-    if (weight.kg <= 0n) {
-      throw new DomainError('VALIDATION_ERROR', 'الوزن المتوقع يجب أن يكون موجباً', [
-        { path: 'expectedWeightKg' },
-      ]);
-    }
-    await this.materials.requirePair(input.materialId, input.gradeId);
-    const photoIds = await this.media.requireOwned(input.photoIds ?? [], caller.id);
 
-    const row = await this.prisma.shipment.create({
-      data: {
-        traderId: caller.id,
-        materialId: input.materialId,
-        gradeId: input.gradeId,
-        expectedWeightKg: weight.kg,
-        plateNumber: input.plateNumber.trim(),
-        driverName: input.driverName ?? null,
-        driverPhone: input.driverPhone ?? null,
-        vehicleNumber: input.vehicleNumber ?? null,
-        photoIds: photoIds as never,
-        deliveryZone: input.deliveryZone ?? null,
-        deliveryAddress: input.deliveryAddress ?? null,
-        status: 'REGISTERED',
-        verification: 'PENDING',
-        verificationMessage: 'جارٍ التحقق من السيارة',
-      },
-    });
+    const execute = async (): Promise<Record<string, unknown>> => {
+      if (!input.plateNumber?.trim()) {
+        throw new DomainError('VALIDATION_ERROR', 'رقم اللوحة مطلوب', [
+          { path: 'plateNumber' },
+        ]);
+      }
+      const weight = Weight.fromKg(input.expectedWeightKg);
+      if (weight.kg <= 0n) {
+        throw new DomainError('VALIDATION_ERROR', 'الوزن المتوقع يجب أن يكون موجباً', [
+          { path: 'expectedWeightKg' },
+        ]);
+      }
+      await this.materials.requirePair(input.materialId, input.gradeId);
+      const photoIds = await this.media.requireOwned(input.photoIds ?? [], caller.id);
 
-    const result = await this.vehicleCheck.check({
-      plateNumber: row.plateNumber,
-      vehicleNumber: row.vehicleNumber ?? undefined,
-      driverPhone: row.driverPhone ?? undefined,
-    });
-    await this.recordVehicleResult(row.id, result, caller);
-    if (result.status === 'UNAVAILABLE') {
-      throw new DomainError(
-        'VEHICLE_CHECK_UNAVAILABLE',
-        'واجهة التحقق الخارجية غير متاحة؛ حُفظت المسودة، أعد المحاولة لاحقاً',
-        [],
-        503,
-      );
-    }
-    if (result.status === 'MISMATCH') {
-      throw new DomainError('VEHICLE_MISMATCH', 'بيانات السيارة لا تتطابق مع السجل');
-    }
-    // Every successfully added trader shipment is announced to all active
-    // operational roles. MILK_COLLECTOR / INVESTOR / FINANCE_MANAGER are
-    // deliberately absent from SHIPMENT_NOTIFICATION_ROLES.
-    await this.unitOfWork.run(async (tx) => {
-      await this.announceShipment(tx, row.id, row.traderId, row.plateNumber, weight.kg);
-    });
-    const updated = await this.prisma.shipment.findUniqueOrThrow({ where: { id: row.id } });
-    return {
-      id: updated.id,
-      status: updated.status,
-      verification: this.verificationView(updated),
+      const provisional = { status: 'REGISTERED', verification: 'PENDING' } as Record<string, unknown>;
+      const row = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.shipment.create({
+          data: {
+            traderId: caller.id,
+            materialId: input.materialId,
+            gradeId: input.gradeId,
+            expectedWeightKg: weight.kg,
+            plateNumber: input.plateNumber.trim(),
+            driverName: input.driverName ?? null,
+            driverPhone: input.driverPhone ?? null,
+            vehicleNumber: input.vehicleNumber ?? null,
+            photoIds: photoIds as never,
+            deliveryZone: input.deliveryZone ?? null,
+            deliveryAddress: input.deliveryAddress ?? null,
+            status: 'REGISTERED',
+            verification: 'PENDING',
+            verificationMessage: 'جارٍ التحقق من السيارة',
+          },
+        });
+        if (key) {
+          await this.idempotency.store(tx, key, requestHash, { ...provisional, id: created.id });
+        }
+        return created;
+      });
+
+      const finalizeError = async (error: DomainError): Promise<never> => {
+        if (key) {
+          await this.prisma.$transaction(async (tx) => {
+            await tx.idempotencyRecord.update({
+              where: { key },
+              data: {
+                responseJson: {
+                  __idempotencyError: {
+                    code: error.code,
+                    message: error.message,
+                    details: error.details,
+                    status: (error as any).status ?? 409,
+                  },
+                } as never,
+              },
+            });
+          });
+        }
+        throw error;
+      };
+
+      const result = await this.vehicleCheck.check({
+        plateNumber: row.plateNumber,
+        vehicleNumber: row.vehicleNumber ?? undefined,
+        driverPhone: row.driverPhone ?? undefined,
+      });
+      await this.recordVehicleResult(row.id, result, caller);
+      if (result.status === 'UNAVAILABLE') {
+        return finalizeError(
+          new DomainError(
+            'VEHICLE_CHECK_UNAVAILABLE',
+            'واجهة التحقق الخارجية غير متاحة؛ حُفظت المسودة، أعد المحاولة لاحقاً',
+            [],
+            503,
+          ),
+        );
+      }
+      if (result.status === 'MISMATCH') {
+        return finalizeError(new DomainError('VEHICLE_MISMATCH', 'بيانات السيارة لا تتطابق مع السجل'));
+      }
+
+      let finalRes: Record<string, unknown> | null = null;
+      await this.unitOfWork.run(async (tx) => {
+        await this.announceShipment(tx, row.id, row.traderId, row.plateNumber, weight.kg);
+        const updated = await asPrisma(tx).shipment.findUniqueOrThrow({ where: { id: row.id } });
+        finalRes = {
+          id: updated.id,
+          status: updated.status,
+          verification: this.verificationView(updated),
+        };
+        if (key) {
+          await asPrisma(tx).idempotencyRecord.update({
+            where: { key },
+            data: { responseJson: finalRes as never },
+          });
+        }
+      });
+      return finalRes!;
     };
+
+    try {
+      return await execute();
+    } catch (error) {
+      if (key && (error as { code?: string }).code === 'P2002') {
+        const winner = await this.idempotency.get(key);
+        if (winner) {
+          this.idempotency.assertSame(winner.requestHash, requestHash);
+          const err = (winner.responseJson as any)?.__idempotencyError;
+          if (err) throw new DomainError(err.code, err.message, err.details ?? [], err.status ?? 409);
+          return winner.responseJson as Record<string, unknown>;
+        }
+      }
+      throw error;
+    }
   }
 
   /**
@@ -254,31 +323,43 @@ export class ShipmentService {
   }
 
   /** POST /shipments/:id/verify — TRADER retries the external check. */
-  async verify(id: string, caller: Caller): Promise<Record<string, unknown>> {
-    const row = await this.requireById(id);
-    this.requireTraderOwner(row, caller);
-    if (['BOOKED', 'LOADING', 'IN_TRANSIT', 'DELIVERED', 'CLOSED'].includes(row.status)) {
-      throw new DomainError('INVALID_TRANSITION', 'لا يمكن إعادة تحقق شحنة بعد الحجز');
-    }
-    const result = await this.vehicleCheck.check({
-      plateNumber: row.plateNumber,
-      vehicleNumber: row.vehicleNumber ?? undefined,
-      driverPhone: row.driverPhone ?? undefined,
-    });
-    await this.recordVehicleResult(id, result, caller);
-    if (result.status === 'UNAVAILABLE') {
-      throw new DomainError(
-        'VEHICLE_CHECK_UNAVAILABLE',
-        'واجهة التحقق الخارجية غير متاحة؛ حاول لاحقاً',
-        [],
-        503,
-      );
-    }
-    if (result.status === 'MISMATCH') {
-      throw new DomainError('VEHICLE_MISMATCH', 'بيانات السيارة لا تتطابق مع السجل');
-    }
-    const updated = await this.requireById(id);
-    return this.view(updated, caller, true);
+  async verify(
+    id: string,
+    caller: Caller,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.verify', id, actorId: caller.id },
+      async ({ store }) => {
+        const row = await this.requireById(id);
+        this.requireTraderOwner(row, caller);
+        if (['BOOKED', 'LOADING', 'IN_TRANSIT', 'DELIVERED', 'CLOSED'].includes(row.status)) {
+          throw new DomainError('INVALID_TRANSITION', 'لا يمكن إعادة تحقق شحنة بعد الحجز');
+        }
+        const result = await this.vehicleCheck.check({
+          plateNumber: row.plateNumber,
+          vehicleNumber: row.vehicleNumber ?? undefined,
+          driverPhone: row.driverPhone ?? undefined,
+        });
+        await this.recordVehicleResult(id, result, caller);
+        if (result.status === 'UNAVAILABLE') {
+          throw new DomainError(
+            'VEHICLE_CHECK_UNAVAILABLE',
+            'واجهة التحقق الخارجية غير متاحة؛ حاول لاحقاً',
+            [],
+            503,
+          );
+        }
+        if (result.status === 'MISMATCH') {
+          throw new DomainError('VEHICLE_MISMATCH', 'بيانات السيارة لا تتطابق مع السجل');
+        }
+        const updated = await this.requireById(id);
+        const res = await this.view(updated, caller, true);
+        await this.prisma.$transaction(async (tx) => { await store(tx, res); });
+        return res;
+      },
+    );
   }
 
   /** POST /shipments/:id/verify-override — OFFICE_MANAGER + written reason. */
@@ -286,41 +367,49 @@ export class ShipmentService {
     id: string,
     reason: string,
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب التجاوز مطلوب', [{ path: 'reason' }]);
-    }
-    const before = await this.requireById(id);
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.shipment.update({
-        where: { id },
-        data: {
-          verification: 'OVERRIDE',
-          verificationMessage: reason.trim(),
-          overrideReason: reason.trim(),
-          verifiedAt: new Date(),
-        },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Shipment',
-          entityId: id,
-          action: 'shipment.verification-overridden',
-          before: { verification: before.verification } as never,
-          after: { verification: 'OVERRIDE', reason } as never,
-          reason: reason.trim(),
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.vehicleVerified,
-        payload: { shipmentId: id, status: 'OVERRIDE', reason },
-      });
-      return row;
-    });
-    return this.view(updated, caller, true);
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.verifyOverride', id, reason, actorId: caller.id },
+      async ({ store }) => {
+        if (!reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب التجاوز مطلوب', [{ path: 'reason' }]);
+        }
+        const before = await this.requireById(id);
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.shipment.update({
+            where: { id },
+            data: {
+              verification: 'OVERRIDE',
+              verificationMessage: reason.trim(),
+              overrideReason: reason.trim(),
+              verifiedAt: new Date(),
+            },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Shipment',
+              entityId: id,
+              action: 'shipment.verification-overridden',
+              before: { verification: before.verification } as never,
+              after: { verification: 'OVERRIDE', reason } as never,
+              reason: reason.trim(),
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.vehicleVerified,
+            payload: { shipmentId: id, status: 'OVERRIDE', reason },
+          });
+          const res = await this.view(row, caller, true);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   /** POST /shipments/:id/review — OFFICE_MANAGER, reason required on MISMATCH. */
@@ -328,89 +417,108 @@ export class ShipmentService {
     id: string,
     input: { decision: 'APPROVE' | 'REJECT'; reason?: string },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const before = await this.requireById(id);
-    if (before.verification === 'MISMATCH' && !input.reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب المراجعة إجباري عند تعارض بيانات السيارة', [
-        { path: 'reason' },
-      ]);
-    }
-    if (input.decision === 'REJECT' && !input.reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب الرفض مطلوب', [{ path: 'reason' }]);
-    }
-    const next: ShipmentState = input.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
-    assertShipmentTransition(before.status, next);
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.shipment.update({
-        where: { id },
-        data: { status: next },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Shipment',
-          entityId: id,
-          action: 'shipment.reviewed',
-          before: { status: before.status } as never,
-          after: { status: next, reason: input.reason ?? null } as never,
-          reason: input.reason ?? null,
-        },
-      });
-      if (next === 'APPROVED') {
-        await this.outbox.append(tx, {
-          type: EVENTS.shipmentApproved,
-          payload: { shipmentId: id, traderId: before.traderId },
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.review', id, ...input, actorId: caller.id },
+      async ({ store }) => {
+        const before = await this.requireById(id);
+        if (before.verification === 'MISMATCH' && !input.reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب المراجعة إجباري عند تعارض بيانات السيارة', [
+            { path: 'reason' },
+          ]);
+        }
+        if (input.decision === 'REJECT' && !input.reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب الرفض مطلوب', [{ path: 'reason' }]);
+        }
+        const next: ShipmentState = input.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+        assertShipmentTransition(before.status, next);
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.shipment.update({
+            where: { id },
+            data: { status: next },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Shipment',
+              entityId: id,
+              action: 'shipment.reviewed',
+              before: { status: before.status } as never,
+              after: { status: next, reason: input.reason ?? null } as never,
+              reason: input.reason ?? null,
+            },
+          });
+          if (next === 'APPROVED') {
+            await this.outbox.append(tx, {
+              type: EVENTS.shipmentApproved,
+              payload: { shipmentId: id, traderId: before.traderId },
+            });
+          }
+          const res = await this.view(row, caller, true);
+          await store(db, res);
+          return res;
         });
-      }
-      return row;
-    });
-    return this.view(updated, caller, true);
+      },
+    );
   }
 
   /** POST /shipments/:id/list — a successful external check is mandatory. */
-  async listForSale(id: string, caller: Caller): Promise<Record<string, unknown>> {
-    const before = await this.requireById(id);
-    if (!VERIFIED.includes(before.verification)) {
-      throw new DomainError('VERIFICATION_REQUIRED', 'لا يُعرض الشحنة قبل نجاح التحقق الخارجي');
-    }
-    assertShipmentTransition(before.status, 'LISTED');
-    const hours = await this.settings.getNumber('shipmentExpiryHours');
-    const now = new Date();
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.shipment.update({
-        where: { id },
-        data: {
-          status: 'LISTED',
-          listedAt: now,
-          expiresAt: new Date(now.getTime() + hours * 3_600_000),
-        },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Shipment',
-          entityId: id,
-          action: 'shipment.listed',
-          before: { status: before.status } as never,
-          after: { status: 'LISTED', expiresAt: row.expiresAt?.toISOString() ?? null } as never,
-          reason: 'عرض الشحنة بعد نجاح التحقق',
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.shipmentApproved,
-        payload: {
-          shipmentId: id,
-          traderId: before.traderId,
-          notificationType: 'SHIPMENT_LISTED',
-        },
-      });
-      return row;
-    });
-    return this.view(updated, caller, true);
+  async listForSale(
+    id: string,
+    caller: Caller,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.listForSale', id, actorId: caller.id },
+      async ({ store }) => {
+        const before = await this.requireById(id);
+        if (!VERIFIED.includes(before.verification)) {
+          throw new DomainError('VERIFICATION_REQUIRED', 'لا يُعرض الشحنة قبل نجاح التحقق الخارجي');
+        }
+        assertShipmentTransition(before.status, 'LISTED');
+        const hours = await this.settings.getNumber('shipmentExpiryHours');
+        const now = new Date();
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.shipment.update({
+            where: { id },
+            data: {
+              status: 'LISTED',
+              listedAt: now,
+              expiresAt: new Date(now.getTime() + hours * 3_600_000),
+            },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Shipment',
+              entityId: id,
+              action: 'shipment.listed',
+              before: { status: before.status } as never,
+              after: { status: 'LISTED', expiresAt: row.expiresAt?.toISOString() ?? null } as never,
+              reason: 'عرض الشحنة بعد نجاح التحقق',
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.shipmentApproved,
+            payload: {
+              shipmentId: id,
+              traderId: before.traderId,
+              notificationType: 'SHIPMENT_LISTED',
+            },
+          });
+          const res = await this.view(row, caller, true);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   /**
@@ -486,134 +594,175 @@ export class ShipmentService {
     return { ...(await this.view(created, actor, true)), lockedPriceCents: locked.priceCents };
   }
 
-  async relistRequest(id: string, caller: Caller): Promise<Record<string, unknown>> {
-    const before = await this.requireById(id);
-    this.requireTraderOwner(before, caller);
-    assertShipmentTransition(before.status, 'RELIST_REQUESTED');
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.shipment.update({
-        where: { id },
-        data: { status: 'RELIST_REQUESTED' },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Shipment',
-          entityId: id,
-          action: 'shipment.relist-requested',
-          before: { status: before.status } as never,
-          after: { status: 'RELIST_REQUESTED' } as never,
-          reason: 'طلب إعادة عرض شحنة منتهية',
-        },
-      });
-      return row;
-    });
-    return this.view(updated, caller, true);
+  async relistRequest(
+    id: string,
+    caller: Caller,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.relistRequest', id, actorId: caller.id },
+      async ({ store }) => {
+        const before = await this.requireById(id);
+        this.requireTraderOwner(before, caller);
+        assertShipmentTransition(before.status, 'RELIST_REQUESTED');
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.shipment.update({
+            where: { id },
+            data: { status: 'RELIST_REQUESTED' },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Shipment',
+              entityId: id,
+              action: 'shipment.relist-requested',
+              before: { status: before.status } as never,
+              after: { status: 'RELIST_REQUESTED' } as never,
+              reason: 'طلب إعادة عرض شحنة منتهية',
+            },
+          });
+          const res = await this.view(row, caller, true);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
-  async relist(id: string, caller: Caller): Promise<Record<string, unknown>> {
-    const before = await this.requireById(id);
-    if (before.status !== 'RELIST_REQUESTED') {
-      throw new DomainError(
-        'RELIST_APPROVAL_REQUIRED',
-        'إعادة العرض بعد الانتهاء تنتظر طلباً وموافقة المكتب',
-      );
-    }
-    assertShipmentTransition(before.status, 'LISTED');
-    const hours = await this.settings.getNumber('shipmentExpiryHours');
-    const now = new Date();
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.shipment.update({
-        where: { id },
-        data: {
-          status: 'LISTED',
-          listedAt: now,
-          expiresAt: new Date(now.getTime() + hours * 3_600_000),
-        },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Shipment',
-          entityId: id,
-          action: 'shipment.relisted',
-          before: { status: before.status } as never,
-          after: { status: 'LISTED' } as never,
-          reason: 'موافقة المكتب على إعادة العرض',
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.shipmentRelisted,
-        payload: { shipmentId: id, traderId: before.traderId },
-      });
-      return row;
-    });
-    return this.view(updated, caller, true);
+  async relist(
+    id: string,
+    caller: Caller,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.relist', id, actorId: caller.id },
+      async ({ store }) => {
+        const before = await this.requireById(id);
+        if (before.status !== 'RELIST_REQUESTED') {
+          throw new DomainError(
+            'RELIST_APPROVAL_REQUIRED',
+            'إعادة العرض بعد الانتهاء تنتظر طلباً وموافقة المكتب',
+          );
+        }
+        assertShipmentTransition(before.status, 'LISTED');
+        const hours = await this.settings.getNumber('shipmentExpiryHours');
+        const now = new Date();
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.shipment.update({
+            where: { id },
+            data: {
+              status: 'LISTED',
+              listedAt: now,
+              expiresAt: new Date(now.getTime() + hours * 3_600_000),
+            },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Shipment',
+              entityId: id,
+              action: 'shipment.relisted',
+              before: { status: before.status } as never,
+              after: { status: 'LISTED' } as never,
+              reason: 'موافقة المكتب على إعادة العرض',
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.shipmentRelisted,
+            payload: { shipmentId: id, traderId: before.traderId },
+          });
+          const res = await this.view(row, caller, true);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
-  async withdraw(id: string, caller: Caller): Promise<Record<string, unknown>> {
-    const before = await this.requireById(id);
-    this.requireTraderOwner(before, caller);
-    assertShipmentTransition(before.status, 'CANCELLED');
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.shipment.update({
-        where: { id },
-        data: { status: 'CANCELLED' },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Shipment',
-          entityId: id,
-          action: 'shipment.withdrawn',
-          before: { status: before.status } as never,
-          after: { status: 'CANCELLED' } as never,
-          reason: 'سحب الشحنة من العرض',
-        },
-      });
-      return row;
-    });
-    return this.view(updated, caller, true);
+  async withdraw(
+    id: string,
+    caller: Caller,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.withdraw', id, actorId: caller.id },
+      async ({ store }) => {
+        const before = await this.requireById(id);
+        this.requireTraderOwner(before, caller);
+        assertShipmentTransition(before.status, 'CANCELLED');
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.shipment.update({
+            where: { id },
+            data: { status: 'CANCELLED' },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Shipment',
+              entityId: id,
+              action: 'shipment.withdrawn',
+              before: { status: before.status } as never,
+              after: { status: 'CANCELLED' } as never,
+              reason: 'سحب الشحنة من العرض',
+            },
+          });
+          const res = await this.view(row, caller, true);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   async cancel(
     id: string,
     reason: string,
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب الإلغاء مطلوب', [{ path: 'reason' }]);
-    }
-    const before = await this.requireById(id);
-    if (caller.role === 'TRADER') this.requireTraderOwner(before, caller);
-    assertShipmentTransition(before.status, 'CANCELLED');
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.shipment.update({
-        where: { id },
-        data: { status: 'CANCELLED' },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Shipment',
-          entityId: id,
-          action: 'shipment.cancelled',
-          before: { status: before.status } as never,
-          after: { status: 'CANCELLED' } as never,
-          reason: reason.trim(),
-        },
-      });
-      return row;
-    });
-    return this.view(updated, caller, true);
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.cancel', id, reason, actorId: caller.id },
+      async ({ store }) => {
+        if (!reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب الإلغاء مطلوب', [{ path: 'reason' }]);
+        }
+        const before = await this.requireById(id);
+        if (caller.role === 'TRADER') this.requireTraderOwner(before, caller);
+        assertShipmentTransition(before.status, 'CANCELLED');
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.shipment.update({
+            where: { id },
+            data: { status: 'CANCELLED' },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Shipment',
+              entityId: id,
+              action: 'shipment.cancelled',
+              before: { status: before.status } as never,
+              after: { status: 'CANCELLED' } as never,
+              reason: reason.trim(),
+            },
+          });
+          const res = await this.view(row, caller, true);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   async patch(
@@ -631,48 +780,60 @@ export class ShipmentService {
       deliveryAddress?: string;
     },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const before = await this.requireById(id);
-    if (caller.role === 'TRADER') this.requireTraderOwner(before, caller);
-    if (before.status !== 'REGISTERED') {
-      throw new DomainError('INVALID_TRANSITION', 'يمكن التعديل قبل اعتماد الشحنة فقط');
-    }
-    const materialId = input.materialId ?? before.materialId;
-    const gradeId = input.gradeId ?? before.gradeId;
-    await this.materials.requirePair(materialId, gradeId);
-    const weight = input.expectedWeightKg === undefined
-      ? before.expectedWeightKg
-      : Weight.fromKg(input.expectedWeightKg).kg;
-    const photoIds = input.photoIds
-      ? await this.media.requireOwned(input.photoIds, before.traderId)
-      : (before.photoIds as string[] | null) ?? [];
-    const updated = await this.prisma.shipment.update({
-      where: { id },
-      data: {
-        materialId,
-        gradeId,
-        expectedWeightKg: weight,
-        ...(input.plateNumber !== undefined ? { plateNumber: input.plateNumber.trim() } : {}),
-        ...(input.driverName !== undefined ? { driverName: input.driverName } : {}),
-        ...(input.driverPhone !== undefined ? { driverPhone: input.driverPhone } : {}),
-        ...(input.vehicleNumber !== undefined ? { vehicleNumber: input.vehicleNumber } : {}),
-        ...(input.deliveryZone !== undefined ? { deliveryZone: input.deliveryZone } : {}),
-        ...(input.deliveryAddress !== undefined ? { deliveryAddress: input.deliveryAddress } : {}),
-        photoIds: photoIds as never,
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'shipments.patch', id, ...input, actorId: caller.id },
+      async ({ store }) => {
+        const before = await this.requireById(id);
+        if (caller.role === 'TRADER') this.requireTraderOwner(before, caller);
+        if (before.status !== 'REGISTERED') {
+          throw new DomainError('INVALID_TRANSITION', 'يمكن التعديل قبل اعتماد الشحنة فقط');
+        }
+        const materialId = input.materialId ?? before.materialId;
+        const gradeId = input.gradeId ?? before.gradeId;
+        await this.materials.requirePair(materialId, gradeId);
+        const weight = input.expectedWeightKg === undefined
+          ? before.expectedWeightKg
+          : Weight.fromKg(input.expectedWeightKg).kg;
+        const photoIds = input.photoIds
+          ? await this.media.requireOwned(input.photoIds, before.traderId)
+          : (before.photoIds as string[] | null) ?? [];
+        const updated = await this.prisma.$transaction(async (tx) => {
+          const next = await tx.shipment.update({
+            where: { id },
+            data: {
+              materialId,
+              gradeId,
+              expectedWeightKg: weight,
+              ...(input.plateNumber !== undefined ? { plateNumber: input.plateNumber.trim() } : {}),
+              ...(input.driverName !== undefined ? { driverName: input.driverName } : {}),
+              ...(input.driverPhone !== undefined ? { driverPhone: input.driverPhone } : {}),
+              ...(input.vehicleNumber !== undefined ? { vehicleNumber: input.vehicleNumber } : {}),
+              ...(input.deliveryZone !== undefined ? { deliveryZone: input.deliveryZone } : {}),
+              ...(input.deliveryAddress !== undefined ? { deliveryAddress: input.deliveryAddress } : {}),
+              photoIds: photoIds as never,
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Shipment',
+              entityId: id,
+              action: 'shipment.updated',
+              before: { status: before.status, plateNumber: before.plateNumber } as never,
+              after: { status: before.status, plateNumber: next.plateNumber } as never,
+            },
+          });
+          const res = await this.view(next, caller, true);
+          await store(tx, res);
+          return res;
+        });
+        return updated;
       },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId: caller.id,
-        actorRole: caller.role,
-        entityType: 'Shipment',
-        entityId: id,
-        action: 'shipment.updated',
-        before: { status: before.status, plateNumber: before.plateNumber } as never,
-        after: { status: before.status, plateNumber: updated.plateNumber } as never,
-      },
-    });
-    return this.view(updated, caller, true);
+    );
   }
 
   /** GET /market — only LISTED, unexpired shipments; seller identity is hidden. */

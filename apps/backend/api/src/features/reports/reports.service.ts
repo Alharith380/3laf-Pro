@@ -80,7 +80,7 @@ export class ReportsService {
     };
   }
 
-  /** GET /reports/:name — six financial reports, straight from the ledger. */
+  /** GET /reports/:name — financial reports sourced from ledger; operational reports also served. */
   async financial(
     name: string,
     query: { from?: string; to?: string; groupBy?: string },
@@ -246,69 +246,98 @@ export class ReportsService {
   }
 
   private async agingReport() {
-    const debts = await this.prisma.debt.findMany({
-      where: { status: { in: ['OPEN', 'PARTIALLY_PAID'] } },
+    // Financial aging from ledger receivable accounts (ledger-direct).
+    const receivableAccounts = ['CRUSHER_RECEIVABLE', 'FARMER_RECEIVABLE'] as const;
+    const entries = await this.prisma.ledgerEntry.findMany({
+      where: {
+        OR: [
+          { debit: { in: [...receivableAccounts] as never[] } },
+          { credit: { in: [...receivableAccounts] as never[] } },
+        ],
+      },
+      select: {
+        debit: true,
+        credit: true,
+        debitPartyId: true,
+        creditPartyId: true,
+        amountCents: true,
+        occurredAt: true,
+      },
+      orderBy: { occurredAt: 'asc' },
     });
+    const byParty = new Map<string, { balance: bigint; oldestDebitAt: Date | null }>();
+    for (const e of entries) {
+      if (receivableAccounts.includes(e.debit as any) && e.debitPartyId) {
+        const agg = byParty.get(e.debitPartyId) ?? { balance: 0n, oldestDebitAt: null };
+        agg.balance += e.amountCents;
+        if (!agg.oldestDebitAt || e.occurredAt < agg.oldestDebitAt) agg.oldestDebitAt = e.occurredAt;
+        byParty.set(e.debitPartyId, agg);
+      }
+      if (receivableAccounts.includes(e.credit as any) && e.creditPartyId) {
+        const agg = byParty.get(e.creditPartyId) ?? { balance: 0n, oldestDebitAt: null };
+        agg.balance -= e.amountCents;
+        byParty.set(e.creditPartyId, agg);
+      }
+    }
     const now = Date.now();
     const buckets = { '0-7': 0n, '8-14': 0n, '15-30': 0n, '30+': 0n };
-    for (const d of debts) {
-      const age = Math.floor((now - d.createdAt.getTime()) / 86_400_000);
-      const open = d.amountCents - d.paidCents;
-      if (age <= 7) buckets['0-7'] += open;
-      else if (age <= 14) buckets['8-14'] += open;
-      else if (age <= 30) buckets['15-30'] += open;
-      else buckets['30+'] += open;
+    let totalCents = 0n;
+    for (const agg of byParty.values()) {
+      if (agg.balance <= 0n) continue;
+      totalCents += agg.balance;
+      const age = agg.oldestDebitAt ? Math.floor((now - agg.oldestDebitAt.getTime()) / 86_400_000) : 0;
+      if (age <= 7) buckets['0-7'] += agg.balance;
+      else if (age <= 14) buckets['8-14'] += agg.balance;
+      else if (age <= 30) buckets['15-30'] += agg.balance;
+      else buckets['30+'] += agg.balance;
     }
     return {
       name: 'aging',
-      rows: Object.entries(buckets).map(([bucket, amountCents]) => ({
-        bucket,
-        amountCents,
-      })),
-      totalCents: debts.reduce((s, d) => s + (d.amountCents - d.paidCents), 0n),
+      rows: Object.entries(buckets).map(([bucket, amountCents]) => ({ bucket, amountCents })),
+      totalCents,
     };
   }
 
   private async commissionsReport(from?: Date, to?: Date) {
-    const rows = await this.prisma.commission.findMany({
+    // Financial commissions from ledger fee accounts (ledger-direct).
+    const feeAccounts = ['BROKERAGE_FEE', 'CONSIGNMENT_FEE', 'COLLECTOR_FEE'] as const;
+    const rows = await this.prisma.ledgerEntry.findMany({
       where: {
+        credit: { in: [...feeAccounts] as never[] },
         ...(from || to
-          ? {
-              createdAt: {
-                ...(from ? { gte: from } : {}),
-                ...(to ? { lte: to } : {}),
-              },
-            }
+          ? { occurredAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
           : {}),
       },
+      select: { credit: true, amountCents: true },
     });
-    const byType = new Map<string, bigint>();
-    for (const c of rows) {
-      byType.set(c.type, (byType.get(c.type) ?? 0n) + c.amountCents);
+    const byType = new Map<string, { totalCents: bigint; count: number }>();
+    for (const r of rows) {
+      const type =
+        r.credit === 'BROKERAGE_FEE'
+          ? 'BROKERAGE'
+          : r.credit === 'CONSIGNMENT_FEE'
+            ? 'CONSIGNMENT'
+            : 'COLLECTOR';
+      const agg = byType.get(type) ?? { totalCents: 0n, count: 0 };
+      agg.totalCents += r.amountCents;
+      agg.count += 1;
+      byType.set(type, agg);
     }
     return {
       name: 'commissions',
-      rows: [...byType.entries()].map(([type, totalCents]) => ({
-        type,
-        totalCents,
-        count: rows.filter((r) => r.type === type).length,
-      })),
+      rows: [...byType.entries()].map(([type, v]) => ({ type, totalCents: v.totalCents, count: v.count })),
       grandTotalCents: rows.reduce((s, c) => s + c.amountCents, 0n),
     };
   }
 
   private async shipmentsReport(from?: Date, to?: Date) {
+    // Operational report (not a financial ledger figure).
     const rows = await this.prisma.shipment.groupBy({
       by: ['status'],
       _count: true,
       where: {
         ...(from || to
-          ? {
-              createdAt: {
-                ...(from ? { gte: from } : {}),
-                ...(to ? { lte: to } : {}),
-              },
-            }
+          ? { createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
           : {}),
       },
     });
@@ -319,15 +348,11 @@ export class ReportsService {
   }
 
   private async priceHistoryReport(from?: Date, to?: Date) {
+    // Operational/catalog report (not a financial ledger figure).
     const rows = await this.prisma.priceRecord.findMany({
       where: {
         ...(from || to
-          ? {
-              validFrom: {
-                ...(from ? { gte: from } : {}),
-                ...(to ? { lte: to } : {}),
-              },
-            }
+          ? { validFrom: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
           : {}),
       },
       orderBy: { validFrom: 'asc' },
@@ -345,27 +370,40 @@ export class ReportsService {
   }
 
   private async settlementSummaryReport(from?: Date, to?: Date) {
-    const rows = await this.prisma.settlement.groupBy({
-      by: ['status'],
-      _count: true,
-      _sum: { amountCents: true },
+    // Financial settlement summary; amounts sourced from ledger settlement entries.
+    const settlements = await this.prisma.settlement.findMany({
       where: {
         ...(from || to
-          ? {
-              dueDate: {
-                ...(from ? { gte: from } : {}),
-                ...(to ? { lte: to } : {}),
-              },
-            }
+          ? { dueDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
           : {}),
       },
+      select: { id: true, status: true, amountCents: true },
     });
+    const refs = settlements.map((s) => `STL-${s.id}`);
+    const ledgerRows = refs.length
+      ? await this.prisma.ledgerEntry.findMany({
+          where: { reference: { in: refs } },
+          select: { reference: true, amountCents: true },
+        })
+      : [];
+    const ledgerByRef = new Map<string, bigint>();
+    for (const r of ledgerRows) {
+      ledgerByRef.set(r.reference, (ledgerByRef.get(r.reference) ?? 0n) + r.amountCents);
+    }
+    const byStatus = new Map<string, { count: number; totalCents: bigint }>();
+    for (const s of settlements) {
+      const agg = byStatus.get(s.status) ?? { count: 0, totalCents: 0n };
+      agg.count += 1;
+      // Prefer ledger amount when posted; fall back to settlement amount for scheduled/unposted.
+      agg.totalCents += ledgerByRef.get(`STL-${s.id}`) ?? s.amountCents;
+      byStatus.set(s.status, agg);
+    }
     return {
       name: 'settlement-summary',
-      rows: rows.map((r) => ({
-        status: r.status,
-        count: r._count,
-        totalCents: r._sum.amountCents ?? 0n,
+      rows: [...byStatus.entries()].map(([status, v]) => ({
+        status,
+        count: v.count,
+        totalCents: v.totalCents,
       })),
     };
   }

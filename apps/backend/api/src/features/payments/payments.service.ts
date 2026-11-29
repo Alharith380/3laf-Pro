@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { DomainError } from '../../shared/domain/domain-error';
 import { EVENTS, PAYMENT_RECORD_STATUS } from '../../shared/domain/constants';
@@ -7,6 +8,7 @@ import { Tx } from '../../shared/application/ports/unit-of-work';
 import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-query';
 import { skipOf, pageOf } from '../../shared/application/pagination';
 import { assertEnum, PAYMENT_STATUSES } from '../../shared/domain/enum-guards';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 export interface ApplyPaymentResult {
   paymentId: string;
@@ -27,7 +29,10 @@ export interface ApplyPaymentResult {
  */
 @Injectable()
 export class PaymentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   async list(query: {
     partyId?: string;
@@ -79,70 +84,94 @@ export class PaymentsService {
       note?: string;
     },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (input.amountCents <= 0) {
-      throw new DomainError('VALIDATION_ERROR', 'المبلغ يجب أن يكون موجباً');
-    }
-    const dup = await this.prisma.payment.findUnique({
-      where: { reference: input.reference },
-    });
-    if (dup) {
-      throw new DomainError(
-        'DUPLICATE_PAYMENT_REFERENCE',
-        'رقم الدفعة المرجعي مستعمل',
-      );
-    }
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { ...input, actorId },
+      async ({ store }) => {
+        if (input.amountCents <= 0) {
+          throw new DomainError('VALIDATION_ERROR', 'المبلغ يجب أن يكون موجباً');
+        }
+        const dup = await this.prisma.payment.findUnique({
+          where: { reference: input.reference },
+        });
+        if (dup) {
+          throw new DomainError(
+            'DUPLICATE_PAYMENT_REFERENCE',
+            'رقم الدفعة المرجعي مستعمل',
+          );
+        }
 
-    const created = await this.prisma.payment.create({
-      data: {
-        partyId: input.partyId,
-        amountCents: BigInt(input.amountCents),
-        paidAt: new Date(input.paidAt),
-        method: input.method,
-        reference: input.reference,
-        attachmentId: input.attachmentId ?? null,
-        exchangeRateToUsd:
-          input.exchangeRateToUsd != null
-            ? String(input.exchangeRateToUsd)
-            : null,
-        note: input.note ?? null,
-        recordStatus: 'PENDING', // electronic result not yet in
-        status: 'UNPAID',
-        createdBy: actorId,
+        const response = await this.prisma.$transaction(async (tx) => {
+          const payment = await tx.payment.create({
+            data: {
+              partyId: input.partyId,
+              amountCents: BigInt(input.amountCents),
+              paidAt: new Date(input.paidAt),
+              method: input.method,
+              reference: input.reference,
+              attachmentId: input.attachmentId ?? null,
+              exchangeRateToUsd:
+                input.exchangeRateToUsd != null
+                  ? String(input.exchangeRateToUsd)
+                  : null,
+              note: input.note ?? null,
+              recordStatus: 'PENDING', // electronic result not yet in
+              status: 'UNPAID',
+              createdBy: actorId,
+            },
+          });
+
+          await tx.outboxEvent.create({
+            data: {
+              eventType: EVENTS.paymentRecorded,
+              payload: {
+                paymentId: payment.id,
+                partyId: input.partyId,
+                amountCents: input.amountCents,
+              } as never,
+            },
+          });
+          const res = {
+            id: payment.id,
+            recordStatus: payment.recordStatus,
+            amountCents: payment.amountCents,
+            reference: payment.reference,
+          };
+          await store(tx, res);
+          return res;
+        });
+
+        return response;
       },
-    });
-
-    await this.prisma.outboxEvent.create({
-      data: {
-        eventType: EVENTS.paymentRecorded,
-        payload: {
-          paymentId: created.id,
-          partyId: input.partyId,
-          amountCents: input.amountCents,
-        } as never,
-      },
-    });
-
-    return {
-      id: created.id,
-      recordStatus: created.recordStatus,
-      amountCents: created.amountCents,
-      reference: created.reference,
-    };
+    );
   }
 
   /**
    * POST /payments/:id/confirm — manual confirmation only (not for
    * electronic results; those go through /payments/:id/result).
    */
-  async confirm(id: string, actorId: string): Promise<ApplyPaymentResult> {
-    const payment = await this.prisma.payment.findUnique({ where: { id } });
-    if (!payment) throw new DomainError('NOT_FOUND', 'الدفعة غير موجودة');
-    if (payment.recordStatus === 'CONFIRMED') {
-      throw new DomainError('DUPLICATE_ENTRY', 'الدفعة مؤكدة مسبقاً');
-    }
-    return this.prisma.$transaction((tx) =>
-      this.apply(tx, id, 'CONFIRMED', { actorId }),
+  async confirm(
+    id: string,
+    actorId: string,
+    idempotencyKey?: string,
+  ): Promise<ApplyPaymentResult> {
+    return this.idempotency.run<ApplyPaymentResult>(
+      idempotencyKey,
+      { action: 'payments.confirm', id, actorId },
+      async ({ store }) => {
+        return this.prisma.$transaction(async (tx) => {
+          const payment = await tx.payment.findUnique({ where: { id } });
+          if (!payment) throw new DomainError('NOT_FOUND', 'الدفعة غير موجودة');
+          if (payment.recordStatus === 'CONFIRMED') {
+            throw new DomainError('DUPLICATE_ENTRY', 'الدفعة مؤكدة مسبقاً');
+          }
+          const res = await this.apply(tx, id, 'CONFIRMED', { actorId });
+          await store(tx, res);
+          return res;
+        });
+      },
     );
   }
 
@@ -159,84 +188,101 @@ export class PaymentsService {
       failureCode?: string;
     },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<ApplyPaymentResult> {
-    const payment = await this.prisma.payment.findUnique({
-      where: { id },
-      include: { result: true },
-    });
-    if (!payment) throw new DomainError('NOT_FOUND', 'الدفعة غير موجودة');
+    return this.idempotency.run<ApplyPaymentResult>(
+      idempotencyKey,
+      { action: 'payments.result', id, ...input, actorId },
+      async ({ store }) => {
+        const payment = await this.prisma.payment.findUnique({
+          where: { id },
+          include: { result: true },
+        });
+        if (!payment) throw new DomainError('NOT_FOUND', 'الدفعة غير موجودة');
 
-    if (payment.result) {
-      // One result per reference — the second is rejected outright.
-      throw new DomainError(
-        'DUPLICATE_PAYMENT_RESULT',
-        'نتيجة دفع مكررة بمرجع واحد',
-      );
-    }
-    if (
-      !(
-        PAYMENT_RECORD_STATUS as readonly string[]
-      ).includes(input.status)
-    ) {
-      throw new DomainError('VALIDATION_ERROR', 'حالة نتيجة غير صالحة');
-    }
+        if (payment.result) {
+          // One result per reference — the second is rejected outright.
+          throw new DomainError(
+            'DUPLICATE_PAYMENT_RESULT',
+            'نتيجة دفع مكررة بمرجع واحد',
+          );
+        }
+        if (
+          !(
+            PAYMENT_RECORD_STATUS as readonly string[]
+          ).includes(input.status)
+        ) {
+          throw new DomainError('VALIDATION_ERROR', 'حالة نتيجة غير صالحة');
+        }
 
-    if (input.status === 'PENDING') {
-      // Reserve the amount, no ledger entry, no confirmation notification.
-      await this.prisma.payment.update({
-        where: { id },
-        data: { recordStatus: 'PENDING' },
-      });
-      await this.prisma.paymentResult.create({
-        data: {
-          paymentId: id,
-          reference: payment.reference,
-          status: 'PENDING',
-          resultRef: input.resultRef ?? null,
-        },
-      });
-      return {
-        paymentId: id,
-        status: payment.status,
-        recordStatus: 'PENDING',
-      };
-    }
-
-    if (input.status === 'FAILED') {
-      await this.prisma.paymentResult.create({
-        data: {
-          paymentId: id,
-          reference: payment.reference,
-          status: 'FAILED',
-          failureCode: input.failureCode ?? null,
-        },
-      });
-      await this.prisma.payment.update({
-        where: { id },
-        data: {
-          recordStatus: 'FAILED',
-          status: 'UNPAID',
-          failureReason: input.failureCode ?? 'فشلت العملية',
-        },
-      });
-      await this.prisma.outboxEvent.create({
-        data: {
-          eventType: EVENTS.paymentResultFailed,
-          payload: {
+        if (input.status === 'PENDING') {
+          // Reserve the amount, no ledger entry, no confirmation notification.
+          const res: ApplyPaymentResult = {
             paymentId: id,
-            reference: payment.reference,
-            failureCode: input.failureCode ?? null,
-          } as never,
-        },
-      });
-      return { paymentId: id, status: 'UNPAID', recordStatus: 'FAILED' };
-    }
+            status: payment.status,
+            recordStatus: 'PENDING',
+          };
+          await this.prisma.$transaction(async (tx) => {
+            await tx.payment.update({
+              where: { id },
+              data: { recordStatus: 'PENDING' },
+            });
+            await tx.paymentResult.create({
+              data: {
+                paymentId: id,
+                reference: payment.reference,
+                status: 'PENDING',
+                resultRef: input.resultRef ?? null,
+              },
+            });
+            await store(tx, res);
+          });
+          return res;
+        }
 
-    return this.prisma.$transaction((tx) =>
-      this.apply(tx, id, input.status, {
-        actorId,
-        resultRef: input.resultRef,
-      }),
+        if (input.status === 'FAILED') {
+          const res: ApplyPaymentResult = { paymentId: id, status: 'UNPAID', recordStatus: 'FAILED' };
+          await this.prisma.$transaction(async (tx) => {
+            await tx.paymentResult.create({
+              data: {
+                paymentId: id,
+                reference: payment.reference,
+                status: 'FAILED',
+                failureCode: input.failureCode ?? null,
+              },
+            });
+            await tx.payment.update({
+              where: { id },
+              data: {
+                recordStatus: 'FAILED',
+                status: 'UNPAID',
+                failureReason: input.failureCode ?? 'فشلت العملية',
+              },
+            });
+            await tx.outboxEvent.create({
+              data: {
+                eventType: EVENTS.paymentResultFailed,
+                payload: {
+                  paymentId: id,
+                  reference: payment.reference,
+                  failureCode: input.failureCode ?? null,
+                } as never,
+              },
+            });
+            await store(tx, res);
+          });
+          return res;
+        }
+
+        return this.prisma.$transaction(async (tx) => {
+          const res = await this.apply(tx, id, input.status, {
+            actorId,
+            resultRef: input.resultRef,
+          });
+          await store(tx, res);
+          return res;
+        });
+      },
     );
   }
 

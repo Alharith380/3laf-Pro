@@ -34,10 +34,11 @@ export class AccountStatusGuard implements CanActivate {
       throw new DomainError('ACCOUNT_FROZEN', 'الحساب مجمد');
     }
 
-    const path = (req.route?.path ?? req.path ?? '') as string;
-    const isResubmit = req.method === 'POST' && path.endsWith('/auth/resubmit');
-    if (fresh.status === 'REJECTED' && !isResubmit) {
-      // REJECTED accounts are locked to the rejection screen (only resubmit).
+    const path = (req.originalUrl ?? req.route?.path ?? req.path ?? '') as string;
+    const isResubmit = req.method === 'POST' && path.includes('/auth/resubmit');
+    const isMe = req.method === 'GET' && path.includes('/auth/me');
+    if (fresh.status === 'REJECTED' && !isResubmit && !isMe) {
+      // REJECTED accounts are locked to the rejection screen (resubmit + read own status).
       throw new DomainError('ACCOUNT_PENDING', 'الحساب مرفوض، أعد إرسال الطلب');
     }
 

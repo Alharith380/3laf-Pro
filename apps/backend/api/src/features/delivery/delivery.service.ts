@@ -11,6 +11,7 @@ import { CommissionsService } from '../commissions';
 import { LedgerService } from '../ledger';
 import { OutboxWriterImpl } from '../outbox';
 import { SettingsService } from '../settings';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 import { assertDeliveryTransition, DeliveryState } from './delivery.state';
 
 const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
@@ -75,6 +76,7 @@ export class DeliveryService {
     private readonly outbox: OutboxWriterImpl,
     private readonly ledger: LedgerService,
     private readonly commissions: CommissionsService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /** GET /delivery — party-scoped list with pagination meta. */
@@ -156,57 +158,65 @@ export class DeliveryService {
     dealId: string,
     input: { loadedWeightKg: number; leftAt?: string },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const loaded = Weight.fromKg(input.loadedWeightKg).kg;
-    if (loaded <= 0n) {
-      throw new DomainError('VALIDATION_ERROR', 'وزن التحميل يجب أن يكون موجباً', [
-        { path: 'loadedWeightKg' },
-      ]);
-    }
-    const before = await this.requireDeal(dealId);
-    this.requireParty(before, caller);
-    if (before.status !== 'APPROVED') {
-      throw new DomainError('APPROVAL_REQUIRED', 'يجب اعتماد الصفقة قبل التحميل');
-    }
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'delivery.load', dealId, ...input, actorId: caller.id },
+      async ({ store }) => {
+        const loaded = Weight.fromKg(input.loadedWeightKg).kg;
+        if (loaded <= 0n) {
+          throw new DomainError('VALIDATION_ERROR', 'وزن التحميل يجب أن يكون موجباً', [
+            { path: 'loadedWeightKg' },
+          ]);
+        }
+        const before = await this.requireDeal(dealId);
+        this.requireParty(before, caller);
+        if (before.status !== 'APPROVED') {
+          throw new DomainError('APPROVAL_REQUIRED', 'يجب اعتماد الصفقة قبل التحميل');
+        }
+        const toleranceBps = await this.settings.getNumber('toleranceBps', before.createdAt);
 
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const deal = await this.lockDeal(tx, dealId);
-      if (deal.status !== 'APPROVED') {
-        throw new DomainError('APPROVAL_REQUIRED', 'يجب اعتماد الصفقة قبل التحميل');
-      }
-      assertDeliveryTransition(deal.status, 'LOADING');
-      const delivery = await this.ensureDelivery(tx, deal);
-      assertDeliveryTransition(delivery.status, 'LOADING');
-      const leftAt = input.leftAt ? new Date(input.leftAt) : new Date();
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const deal = await this.lockDeal(tx, dealId);
+          if (deal.status !== 'APPROVED') {
+            throw new DomainError('APPROVAL_REQUIRED', 'يجب اعتماد الصفقة قبل التحميل');
+          }
+          assertDeliveryTransition(deal.status, 'LOADING');
+          const delivery = await this.ensureDelivery(tx, deal);
+          assertDeliveryTransition(delivery.status, 'LOADING');
+          const leftAt = input.leftAt ? new Date(input.leftAt) : new Date();
 
-      await db.deal.update({ where: { id: dealId }, data: { status: 'LOADING' } });
-      await db.delivery.update({
-        where: { id: delivery.id },
-        data: { status: 'LOADING' },
-      });
-      await db.deal.update({ where: { id: dealId }, data: { status: 'IN_TRANSIT' } });
-      const row = await db.delivery.update({
-        where: { id: delivery.id },
-        data: { status: 'IN_TRANSIT', loadedWeightKg: loaded, leftAt },
-      });
-      await this.audit(tx, caller, dealId, 'delivery.loaded', {
-        loadedWeightKg: loaded.toString(),
-        leftAt: leftAt.toISOString(),
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.deliveryConfirmed,
-        payload: {
-          dealId,
-          buyerId: deal.buyerId,
-          sellerId: deal.sellerId,
-          notificationType: 'LOADING_RECORDED',
-        },
-      });
-      return row;
-    });
-    const toleranceBps = await this.settings.getNumber('toleranceBps', before.createdAt);
-    return this.view(updated, before, toleranceBps);
+          await db.deal.update({ where: { id: dealId }, data: { status: 'LOADING' } });
+          await db.delivery.update({
+            where: { id: delivery.id },
+            data: { status: 'LOADING' },
+          });
+          await db.deal.update({ where: { id: dealId }, data: { status: 'IN_TRANSIT' } });
+          const row = await db.delivery.update({
+            where: { id: delivery.id },
+            data: { status: 'IN_TRANSIT', loadedWeightKg: loaded, leftAt },
+          });
+          await this.audit(tx, caller, dealId, 'delivery.loaded', {
+            loadedWeightKg: loaded.toString(),
+            leftAt: leftAt.toISOString(),
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.deliveryConfirmed,
+            payload: {
+              dealId,
+              buyerId: deal.buyerId,
+              sellerId: deal.sellerId,
+              notificationType: 'LOADING_RECORDED',
+            },
+          });
+          const view = this.view(row, before, toleranceBps);
+          await store(db, view);
+          return view;
+        });
+      },
+    );
   }
 
   /** POST /delivery/:dealId/receive — records weights and starts the timer. */
@@ -214,92 +224,99 @@ export class DeliveryService {
     dealId: string,
     input: { receivedWeightKg: number; notes?: string },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const received = Weight.fromKg(input.receivedWeightKg).kg;
-    if (received <= 0n) {
-      throw new DomainError('VALIDATION_ERROR', 'وزن الاستلام يجب أن يكون موجباً', [
-        { path: 'receivedWeightKg' },
-      ]);
-    }
-    const before = await this.requireDeal(dealId);
-    this.requireParty(before, caller);
-    if (!['IN_TRANSIT', 'LOADING'].includes(before.status)) {
-      throw new DomainError('INVALID_TRANSITION', 'لا يمكن الاستلام قبل التحميل');
-    }
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'delivery.receive', dealId, ...input, actorId: caller.id },
+      async ({ store }) => {
+        const received = Weight.fromKg(input.receivedWeightKg).kg;
+        if (received <= 0n) {
+          throw new DomainError('VALIDATION_ERROR', 'وزن الاستلام يجب أن يكون موجباً', [
+            { path: 'receivedWeightKg' },
+          ]);
+        }
+        const before = await this.requireDeal(dealId);
+        this.requireParty(before, caller);
+        if (!['IN_TRANSIT', 'LOADING'].includes(before.status)) {
+          throw new DomainError('INVALID_TRANSITION', 'لا يمكن الاستلام قبل التحميل');
+        }
+        const toleranceBps = await this.settings.getNumber('toleranceBps', before.createdAt);
 
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const deal = await this.lockDeal(tx, dealId);
-      if (!['IN_TRANSIT', 'LOADING'].includes(deal.status)) {
-        throw new DomainError('INVALID_TRANSITION', 'لا يمكن الاستلام قبل التحميل');
-      }
-      const delivery = await this.ensureDelivery(tx, deal);
-      if (delivery.loadedWeightKg === null) {
-        throw new DomainError('INVALID_TRANSITION', 'يجب تسجيل التحميل قبل الاستلام');
-      }
-      const now = new Date();
-      const hours = await this.settings.getNumber('autoConfirmHours', deal.createdAt);
-      const row = await db.delivery.update({
-        where: { id: delivery.id },
-        data: {
-          receivedWeightKg: received,
-          arrivedAt: now,
-          notes: input.notes ?? delivery.notes,
-          autoConfirmAt: new Date(now.getTime() + hours * 3_600_000),
-        },
-      });
-      const toleranceBps = await this.settings.getNumber('toleranceBps', deal.createdAt);
-      const preview = this.buildPreview(deal, row, toleranceBps);
-      if (preview.wouldOpenDispute) {
-        // The disputes feature subscribes to weight.mismatch and opens the
-        // dispute in its own transaction; the event is in THIS transaction.
-        await db.deal.update({ where: { id: dealId }, data: { status: 'IN_DISPUTE' } });
-        await db.shipment.update({
-          where: { id: deal.shipmentId },
-          data: { status: 'IN_DISPUTE' },
-        });
-        await this.outbox.append(tx, {
-          type: EVENTS.weightMismatch,
-          payload: {
-            dealId,
-            shipmentId: deal.shipmentId,
-            openedBy: caller.id,
-            buyerId: deal.buyerId,
-            sellerId: deal.sellerId,
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const deal = await this.lockDeal(tx, dealId);
+          if (!['IN_TRANSIT', 'LOADING'].includes(deal.status)) {
+            throw new DomainError('INVALID_TRANSITION', 'لا يمكن الاستلام قبل التحميل');
+          }
+          const delivery = await this.ensureDelivery(tx, deal);
+          if (delivery.loadedWeightKg === null) {
+            throw new DomainError('INVALID_TRANSITION', 'يجب تسجيل التحميل قبل الاستلام');
+          }
+          const now = new Date();
+          const hours = await this.settings.getNumber('autoConfirmHours', deal.createdAt);
+          const row = await db.delivery.update({
+            where: { id: delivery.id },
+            data: {
+              receivedWeightKg: received,
+              arrivedAt: now,
+              notes: input.notes ?? delivery.notes,
+              autoConfirmAt: new Date(now.getTime() + hours * 3_600_000),
+            },
+          });
+          const preview = this.buildPreview(deal, row, toleranceBps);
+          if (preview.wouldOpenDispute) {
+            // The disputes feature subscribes to weight.mismatch and opens the
+            // dispute in its own transaction; the event is in THIS transaction.
+            await db.deal.update({ where: { id: dealId }, data: { status: 'IN_DISPUTE' } });
+            await db.shipment.update({
+              where: { id: deal.shipmentId },
+              data: { status: 'IN_DISPUTE' },
+            });
+            await this.outbox.append(tx, {
+              type: EVENTS.weightMismatch,
+              payload: {
+                dealId,
+                shipmentId: deal.shipmentId,
+                openedBy: caller.id,
+                buyerId: deal.buyerId,
+                sellerId: deal.sellerId,
+                differenceKg: preview.differenceKg.toString(),
+                toleranceKg: preview.toleranceKg.toString(),
+                estimatedHoldCents: preview.estimatedHoldCents.toString(),
+              },
+            });
+          } else {
+            await this.outbox.append(tx, {
+              type: EVENTS.deliveryConfirmed,
+              payload: {
+                dealId,
+                buyerId: deal.buyerId,
+                sellerId: deal.sellerId,
+                notificationType: 'ARRIVED',
+              },
+            });
+            await this.outbox.append(tx, {
+              type: EVENTS.deliveryConfirmed,
+              payload: {
+                dealId,
+                buyerId: deal.buyerId,
+                sellerId: deal.sellerId,
+                notificationType: 'CONFIRMATION_DUE',
+              },
+            });
+          }
+          await this.audit(tx, caller, dealId, 'delivery.received', {
+            receivedWeightKg: received.toString(),
             differenceKg: preview.differenceKg.toString(),
-            toleranceKg: preview.toleranceKg.toString(),
-            estimatedHoldCents: preview.estimatedHoldCents.toString(),
-          },
+            withinTolerance: preview.withinTolerance,
+          });
+          const view = this.view(row, before, toleranceBps);
+          await store(db, view);
+          return view;
         });
-      } else {
-        await this.outbox.append(tx, {
-          type: EVENTS.deliveryConfirmed,
-          payload: {
-            dealId,
-            buyerId: deal.buyerId,
-            sellerId: deal.sellerId,
-            notificationType: 'ARRIVED',
-          },
-        });
-        await this.outbox.append(tx, {
-          type: EVENTS.deliveryConfirmed,
-          payload: {
-            dealId,
-            buyerId: deal.buyerId,
-            sellerId: deal.sellerId,
-            notificationType: 'CONFIRMATION_DUE',
-          },
-        });
-      }
-      await this.audit(tx, caller, dealId, 'delivery.received', {
-        receivedWeightKg: received.toString(),
-        differenceKg: preview.differenceKg.toString(),
-        withinTolerance: preview.withinTolerance,
-      });
-      return row;
-    });
-    const toleranceBps = await this.settings.getNumber('toleranceBps', before.createdAt);
-    return this.view(updated, before, toleranceBps);
+      },
+    );
   }
 
   /** POST /delivery/:dealId/confirm — posts ledger entries and brokerage once. */
@@ -308,146 +325,153 @@ export class DeliveryService {
     input: { note?: string; reason?: string },
     caller: Caller,
     onBehalf = false,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const before = await this.requireDeal(dealId);
-    if (onBehalf && !ADMIN.includes(caller.role)) {
-      throw new DomainError('FORBIDDEN', 'تأكيد النيابة للإدارة فقط');
-    }
-    this.requireParty(before, caller);
-    if (before.status === 'IN_DISPUTE') {
-      throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'جزء من المبلغ محجوز لنزاع');
-    }
-    if (before.status !== 'IN_TRANSIT') {
-      throw new DomainError('INVALID_TRANSITION', 'لا يمكن تأكيد هذه الصفقة');
-    }
-    if (onBehalf && !input.reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب التأكيد نيابةً مطلوب', [
-        { path: 'reason' },
-      ]);
-    }
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'delivery.confirm', dealId, ...input, actorId: caller.id, onBehalf },
+      async ({ store }) => {
+        const before = await this.requireDeal(dealId);
+        if (onBehalf && !ADMIN.includes(caller.role)) {
+          throw new DomainError('FORBIDDEN', 'تأكيد النيابة للإدارة فقط');
+        }
+        this.requireParty(before, caller);
+        if (before.status === 'IN_DISPUTE') {
+          throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'جزء من المبلغ محجوز لنزاع');
+        }
+        if (before.status !== 'IN_TRANSIT') {
+          throw new DomainError('INVALID_TRANSITION', 'لا يمكن تأكيد هذه الصفقة');
+        }
+        if (onBehalf && !input.reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب التأكيد نيابةً مطلوب', [
+            { path: 'reason' },
+          ]);
+        }
 
-    const delivery = await this.requireDelivery(dealId);
-    if (delivery.receivedWeightKg === null) {
-      throw new DomainError('INVALID_TRANSITION', 'يجب تسجيل وزن الاستلام أولاً');
-    }
-    // A resolved dispute already settled the contested portion through its
-    // hold/correction entries, so confirmation may settle the remainder even
-    // though the raw weights are outside tolerance (DSP-5).
-    const settledDispute = await this.prisma.dispute.findFirst({
-      where: { dealId, status: { in: ['RESOLVED', 'REJECTED'] } },
-      select: { id: true },
-    });
-    const toleranceBps = await this.settings.getNumber('toleranceBps', before.createdAt);
-    const preview = this.buildPreview(before, delivery, toleranceBps);
-    if (!preview.withinTolerance && !settledDispute) {
-      throw new DomainError('WEIGHT_MISMATCH', 'فارق الوزن يتجاوز التفاوت المسموح');
-    }
-
-    const result = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const deal = await this.lockDeal(tx, dealId);
-      if (deal.status === 'IN_DISPUTE') {
-        throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'جزء من المبلغ محجوز لنزاع');
-      }
-      assertDeliveryTransition(deal.status, 'DELIVERED');
-      const openDispute = await db.dispute.findFirst({
-        where: { dealId, status: { in: ['OPEN', 'UNDER_REVIEW'] } },
-        select: { id: true },
-      });
-      if (openDispute) {
-        throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'جزء من المبلغ محجوز لنزاع');
-      }
-      const settledDispute = await db.dispute.findFirst({
-        where: { dealId, status: { in: ['RESOLVED', 'REJECTED'] } },
-        select: { id: true },
-      });
-      const current = await this.ensureDelivery(tx, deal);
-      if (current.receivedWeightKg === null) {
-        throw new DomainError('INVALID_TRANSITION', 'يجب تسجيل وزن الاستلام أولاً');
-      }
-      const freshPreview = this.buildPreview(deal, current, toleranceBps);
-      if (!freshPreview.withinTolerance && !settledDispute) {
-        throw new DomainError('WEIGHT_MISMATCH', 'فارق الوزن يتجاوز التفاوت المسموح');
-      }
-
-      const amountCents = halfUpDiv(
-        freshPreview.accountingWeightKg * deal.lockedPriceCents,
-        1_000n,
-      );
-      const commission = await this.commissions.onDeliveryConfirmed(tx, {
-        dealId,
-        sellerId: deal.sellerId,
-        amountCents,
-        deliveredAt: new Date(),
-        ledgerPort: this.ledger,
-      });
-      const commissionCents = commission?.commissionCents ?? 0n;
-      // A dispute deduction was already posted as a hold → correction entry;
-      // never pay that portion a second time at confirmation.
-      const deducted = await db.dispute.aggregate({
-        where: { dealId },
-        _sum: { deductedCents: true },
-      });
-      const deductionCents = deducted._sum.deductedCents ?? 0n;
-      const netCents = amountCents - commissionCents - deductionCents;
-      let payableEntryId: string | undefined;
-      if (netCents > 0n) {
-        const entry = await this.ledger.postEntry(tx, {
-          reference: `DELIVERY-${dealId}`,
-          debit: 'TRADER_PAYABLE',
-          credit: 'CASH_BANK',
-          amountCents: netCents,
-          createdBy: caller.id,
-          idempotencyKey: `delivery-${dealId}`,
-          note: onBehalf ? input.reason : input.note,
-          debitPartyId: deal.sellerId,
+        const delivery = await this.requireDelivery(dealId);
+        if (delivery.receivedWeightKg === null) {
+          throw new DomainError('INVALID_TRANSITION', 'يجب تسجيل وزن الاستلام أولاً');
+        }
+        // A resolved dispute already settled the contested portion through its
+        // hold/correction entries, so confirmation may settle the remainder even
+        // though the raw weights are outside tolerance (DSP-5).
+        const settledDispute = await this.prisma.dispute.findFirst({
+          where: { dealId, status: { in: ['RESOLVED', 'REJECTED'] } },
+          select: { id: true },
         });
-        payableEntryId = entry.entryId;
-      }
+        const toleranceBps = await this.settings.getNumber('toleranceBps', before.createdAt);
+        const preview = this.buildPreview(before, delivery, toleranceBps);
+        if (!preview.withinTolerance && !settledDispute) {
+          throw new DomainError('WEIGHT_MISMATCH', 'فارق الوزن يتجاوز التفاوت المسموح');
+        }
 
-      const confirmedAt = new Date();
-      const row = await db.delivery.update({
-        where: { id: current.id },
-        data: {
-          status: 'DELIVERED',
-          confirmedAt,
-          notes: input.note ?? input.reason ?? current.notes,
-        },
-      });
-      await db.deal.update({ where: { id: dealId }, data: { status: 'DELIVERED' } });
-      await db.shipment.update({
-        where: { id: deal.shipmentId },
-        data: { status: 'DELIVERED' },
-      });
-      await this.audit(tx, caller, dealId, onBehalf ? 'delivery.confirmed-on-behalf' : 'delivery.confirmed', {
-        amountCents: amountCents.toString(),
-        commissionCents: commissionCents.toString(),
-        deductedCents: deductionCents.toString(),
-        reason: input.reason ?? null,
-        onBehalf,
-      }, onBehalf ? caller.id : undefined);
-      await this.outbox.append(tx, {
-        type: EVENTS.deliveryConfirmed,
-        payload: {
-          dealId,
-          shipmentId: deal.shipmentId,
-          buyerId: deal.buyerId,
-          sellerId: deal.sellerId,
-          actorId: caller.id,
-          amountCents: amountCents.toString(),
-          onBehalf,
-        },
-      });
-      return { row, amountCents, payableEntryId };
-    });
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const deal = await this.lockDeal(tx, dealId);
+          if (deal.status === 'IN_DISPUTE') {
+            throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'جزء من المبلغ محجوز لنزاع');
+          }
+          assertDeliveryTransition(deal.status, 'DELIVERED');
+          const openDispute = await db.dispute.findFirst({
+            where: { dealId, status: { in: ['OPEN', 'UNDER_REVIEW'] } },
+            select: { id: true },
+          });
+          if (openDispute) {
+            throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'جزء من المبلغ محجوز لنزاع');
+          }
+          const settledDisputeRow = await db.dispute.findFirst({
+            where: { dealId, status: { in: ['RESOLVED', 'REJECTED'] } },
+            select: { id: true },
+          });
+          const current = await this.ensureDelivery(tx, deal);
+          if (current.receivedWeightKg === null) {
+            throw new DomainError('INVALID_TRANSITION', 'يجب تسجيل وزن الاستلام أولاً');
+          }
+          const freshPreview = this.buildPreview(deal, current, toleranceBps);
+          if (!freshPreview.withinTolerance && !settledDisputeRow) {
+            throw new DomainError('WEIGHT_MISMATCH', 'فارق الوزن يتجاوز التفاوت المسموح');
+          }
 
-    return {
-      dealId,
-      status: 'DELIVERED',
-      delivery: this.view(result.row, before, toleranceBps),
-      ledgerEntryIds: result.payableEntryId ? [result.payableEntryId] : [],
-      amountCents: result.amountCents,
-    };
+          const amountCents = halfUpDiv(
+            freshPreview.accountingWeightKg * deal.lockedPriceCents,
+            1_000n,
+          );
+          const commission = await this.commissions.onDeliveryConfirmed(tx, {
+            dealId,
+            sellerId: deal.sellerId,
+            amountCents,
+            deliveredAt: new Date(),
+            ledgerPort: this.ledger,
+          });
+          const commissionCents = commission?.commissionCents ?? 0n;
+          // A dispute deduction was already posted as a hold → correction entry;
+          // never pay that portion a second time at confirmation.
+          const deducted = await db.dispute.aggregate({
+            where: { dealId },
+            _sum: { deductedCents: true },
+          });
+          const deductionCents = deducted._sum.deductedCents ?? 0n;
+          const netCents = amountCents - commissionCents - deductionCents;
+          let payableEntryId: string | undefined;
+          if (netCents > 0n) {
+            const entry = await this.ledger.postEntry(tx, {
+              reference: `DELIVERY-${dealId}`,
+              debit: 'TRADER_PAYABLE',
+              credit: 'CASH_BANK',
+              amountCents: netCents,
+              createdBy: caller.id,
+              idempotencyKey: `delivery-${dealId}`,
+              note: onBehalf ? input.reason : input.note,
+              debitPartyId: deal.sellerId,
+            });
+            payableEntryId = entry.entryId;
+          }
+
+          const confirmedAt = new Date();
+          const row = await db.delivery.update({
+            where: { id: current.id },
+            data: {
+              status: 'DELIVERED',
+              confirmedAt,
+              notes: input.note ?? input.reason ?? current.notes,
+            },
+          });
+          await db.deal.update({ where: { id: dealId }, data: { status: 'DELIVERED' } });
+          await db.shipment.update({
+            where: { id: deal.shipmentId },
+            data: { status: 'DELIVERED' },
+          });
+          await this.audit(tx, caller, dealId, onBehalf ? 'delivery.confirmed-on-behalf' : 'delivery.confirmed', {
+            amountCents: amountCents.toString(),
+            commissionCents: commissionCents.toString(),
+            deductedCents: deductionCents.toString(),
+            reason: input.reason ?? null,
+            onBehalf,
+          }, onBehalf ? caller.id : undefined);
+          await this.outbox.append(tx, {
+            type: EVENTS.deliveryConfirmed,
+            payload: {
+              dealId,
+              shipmentId: deal.shipmentId,
+              buyerId: deal.buyerId,
+              sellerId: deal.sellerId,
+              actorId: caller.id,
+              amountCents: amountCents.toString(),
+              onBehalf,
+            },
+          });
+          const res = {
+            dealId,
+            status: 'DELIVERED',
+            delivery: this.view(row, before, toleranceBps),
+            ledgerEntryIds: payableEntryId ? [payableEntryId] : [],
+            amountCents,
+          };
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   /** POST /delivery/:dealId/confirm-on-behalf — office manager + reason. */
@@ -455,8 +479,9 @@ export class DeliveryService {
     dealId: string,
     input: { reason: string; note?: string },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    return this.confirm(dealId, input, caller, true);
+    return this.confirm(dealId, input, caller, true, idempotencyKey);
   }
 
   /** 48-hour auto confirmation, stopped by an open dispute (DLV-4). */

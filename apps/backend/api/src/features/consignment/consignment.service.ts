@@ -11,6 +11,7 @@ import { Tx } from '../../shared/application/ports/unit-of-work';
 import { LedgerService } from '../ledger';
 import { SettingsService } from '../settings';
 import { ShipmentService } from '../shipment';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 /**
  * Consignment (B1: intake/list · B2: netting & offsets — Sprint 7).
@@ -25,6 +26,7 @@ export class ConsignmentService {
     private readonly ledger: LedgerService,
     private readonly settings: SettingsService,
     private readonly shipments: ShipmentService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   async list(query: { status?: string } = {}): Promise<
@@ -59,98 +61,116 @@ export class ConsignmentService {
       dropPointId?: string;
     },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (input.weightKg <= 0) {
-      throw new DomainError('VALIDATION_ERROR', 'الوزن يجب أن يكون موجباً');
-    }
-    const farmer = await this.prisma.farmer.findUnique({
-      where: { id: input.farmerId },
-    });
-    if (!farmer) throw new DomainError('NOT_FOUND', 'الفلاح غير موجود');
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'consignments.intake', ...input, actorId },
+      async ({ store }) => {
+        if (input.weightKg <= 0) {
+          throw new DomainError('VALIDATION_ERROR', 'الوزن يجب أن يكون موجباً');
+        }
+        const farmer = await this.prisma.farmer.findUnique({
+          where: { id: input.farmerId },
+        });
+        if (!farmer) throw new DomainError('NOT_FOUND', 'الفلاح غير موجود');
 
-    const c = await this.prisma.consignment.create({
-      data: {
-        farmerId: input.farmerId,
-        materialId: input.materialId,
-        gradeId: input.gradeId,
-        weightKg: BigInt(input.weightKg),
-        dropPointId: input.dropPointId ?? null,
-        status: 'RECEIVED',
+        return this.prisma.$transaction(async (tx) => {
+          const created = await tx.consignment.create({
+            data: {
+              farmerId: input.farmerId,
+              materialId: input.materialId,
+              gradeId: input.gradeId,
+              weightKg: BigInt(input.weightKg),
+              dropPointId: input.dropPointId ?? null,
+              status: 'RECEIVED',
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'FARMER',
+              entityType: 'Consignment',
+              entityId: created.id,
+              action: 'consignment.received',
+              after: { weightKg: input.weightKg } as never,
+            },
+          });
+          const res = { ...this.view(created), advanceCents: 0, advanceAllowed: false };
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'FARMER',
-        entityType: 'Consignment',
-        entityId: c.id,
-        action: 'consignment.received',
-        after: { weightKg: input.weightKg } as never,
-      },
-    });
-    // CON-5: no advance on consignment — ever.
-    return { ...this.view(c), advanceCents: 0, advanceAllowed: false };
+    );
   }
 
   /** POST /consignments/:id/list — reuse the shipment listing rules (CON-2). */
   async listForSale(
     id: string,
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const c = await this.prisma.consignment.findUnique({
-      where: { id },
-      include: { farmer: { include: { user: true } } },
-    });
-    if (!c) throw new DomainError('NOT_FOUND', 'شحنة الأمانة غير موجودة');
-    if (c.status !== 'RECEIVED') {
-      throw new DomainError(
-        'INVALID_TRANSITION',
-        'يمكن عرض محصول الأمانة مرة واحدة من حالة الاستلام فقط',
-      );
-    }
-    const traderId = c.farmer.user.id;
-    const shipment = await this.shipments.createForConsignment(
-      {
-        consignmentId: id,
-        traderId,
-        materialId: c.materialId,
-        gradeId: c.gradeId,
-        weightKg: c.weightKg,
-        plateNumber: `CONS-${id}`,
-        deliveryZone: c.dropPointId,
-      },
-      { id: actorId, role: 'OFFICE_MANAGER' },
-    );
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'consignments.listForSale', id, actorId },
+      async ({ store }) => {
+        const c = await this.prisma.consignment.findUnique({
+          where: { id },
+          include: { farmer: { include: { user: true } } },
+        });
+        if (!c) throw new DomainError('NOT_FOUND', 'شحنة الأمانة غير موجودة');
+        if (c.status !== 'RECEIVED') {
+          throw new DomainError(
+            'INVALID_TRANSITION',
+            'يمكن عرض محصول الأمانة مرة واحدة من حالة الاستلام فقط',
+          );
+        }
+        const traderId = c.farmer.user.id;
+        const shipment = await this.shipments.createForConsignment(
+          {
+            consignmentId: id,
+            traderId,
+            materialId: c.materialId,
+            gradeId: c.gradeId,
+            weightKg: c.weightKg,
+            plateNumber: `CONS-${id}`,
+            deliveryZone: c.dropPointId,
+          },
+          { id: actorId, role: 'OFFICE_MANAGER' },
+        );
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.consignment.update({
-        where: { id },
-        data: {
-          status: 'LISTED',
-          shipmentId: String(shipment.id),
-          listedAt: new Date(),
-          priceCents: shipment.lockedPriceCents as bigint,
-        },
-      });
-      await tx.auditEntry.create({
-        data: {
-          actorId,
-          actorRole: 'OFFICE_MANAGER',
-          entityType: 'Consignment',
-          entityId: id,
-          action: 'consignment.listed',
-          before: { status: c.status } as never,
-          after: {
-            status: 'LISTED',
-            shipmentId: shipment.id,
-            priceCents: String(shipment.lockedPriceCents),
-          } as never,
-          reason: 'عرض محصول الأمانة للبيع',
-        },
-      });
-      return row;
-    });
-    return { ...this.view(updated), shipmentId: shipment.id };
+        return this.prisma.$transaction(async (tx) => {
+          const row = await tx.consignment.update({
+            where: { id },
+            data: {
+              status: 'LISTED',
+              shipmentId: String(shipment.id),
+              listedAt: new Date(),
+              priceCents: shipment.lockedPriceCents as bigint,
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'OFFICE_MANAGER',
+              entityType: 'Consignment',
+              entityId: id,
+              action: 'consignment.listed',
+              before: { status: c.status } as never,
+              after: {
+                status: 'LISTED',
+                shipmentId: shipment.id,
+                priceCents: String(shipment.lockedPriceCents),
+              } as never,
+              reason: 'عرض محصول الأمانة للبيع',
+            },
+          });
+          const res = { ...this.view(row), shipmentId: shipment.id };
+          await store(tx, res);
+          return res;
+        });
+      },
+    );
   }
 
   /**
@@ -161,9 +181,17 @@ export class ConsignmentService {
   async settle(
     id: string,
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    return this.prisma.$transaction((txRaw) =>
-      this.settleIn(txRaw as unknown as Tx, id, actorId),
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'consignments.settle', id, actorId },
+      async ({ store }) =>
+        this.prisma.$transaction((txRaw) =>
+          this.settleIn(txRaw as unknown as Tx, id, actorId, (res) =>
+            store(asPrisma(txRaw as any), res),
+          ),
+        ),
     );
   }
 
@@ -171,6 +199,7 @@ export class ConsignmentService {
     tx: Tx,
     id: string,
     actorId: string,
+    store?: (response: Record<string, unknown>) => Promise<void>,
   ): Promise<Record<string, unknown>> {
     const db = asPrisma(tx);
     const c = await db.consignment.findUnique({ where: { id } });
@@ -310,7 +339,7 @@ export class ConsignmentService {
       data: { status: 'SETTLED', settledAt: new Date() },
     });
 
-    return {
+    const res = {
       consignmentId: id,
       grossCents: gross,
       feeCents: fee,
@@ -319,6 +348,8 @@ export class ConsignmentService {
       debtsClosed: closedDebts.length,
       status: 'SETTLED',
     };
+    if (store) await store(res);
+    return res;
   }
 
   private view(c: {

@@ -7,6 +7,7 @@ import { EVENTS } from '../../shared/domain/constants';
 import { LedgerService } from '../ledger';
 import { OutboxWriterImpl } from '../outbox';
 import { SettingsService } from '../settings';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 export interface Caller {
   id: string;
@@ -47,6 +48,7 @@ export class InvestorsService {
     private readonly ledger: LedgerService,
     private readonly settings: SettingsService,
     private readonly outbox: OutboxWriterImpl,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   private async requireProfile(userId: string) {
@@ -105,136 +107,164 @@ export class InvestorsService {
   }
 
   /** OFFICE_MANAGER approves the account and confirms cash receipt. */
-  async approve(id: string, note: string | undefined, caller: Caller) {
-    const profile = await this.requireProfile(id);
-    if (profile.user.status !== 'PENDING' || profile.capital?.status !== 'PENDING_RECEIPT') {
-      throw new DomainError('INVALID_TRANSITION', 'لا يمكن اعتماد هذا الطلب');
-    }
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      await db.user.update({ where: { id }, data: { status: 'ACTIVE' } });
-      await db.investorCapital.update({
-        where: { investorId: id },
-        data: {
-          status: 'RECEIVED',
-          receivedById: caller.id,
-          receivedAt: new Date(),
-          receiptNote: note ?? null,
-        },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'InvestorCapital',
-          entityId: id,
-          action: 'investor.approved',
-          after: { status: 'RECEIVED' } as never,
-          reason: note ?? 'تأكيد استلام مبلغ المستثمر',
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.investorApproved,
-        payload: {
-          investorId: id,
-          message: 'تم اعتماد حسابك وتأكيد استلام مبلغ الاستثمار',
-        },
-      });
-      return db.investorProfile.findUnique({
-        where: { userId: id },
-        include: { capital: true, user: true },
-      });
-    });
-    return this.view(updated!);
+  async approve(id: string, note: string | undefined, caller: Caller, idempotencyKey?: string) {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'investors.approve', id, note: note ?? null, actorId: caller.id },
+      async ({ store }) => {
+        const profile = await this.requireProfile(id);
+        if (profile.user.status !== 'PENDING' || profile.capital?.status !== 'PENDING_RECEIPT') {
+          throw new DomainError('INVALID_TRANSITION', 'لا يمكن اعتماد هذا الطلب');
+        }
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          await db.user.update({ where: { id }, data: { status: 'ACTIVE' } });
+          await db.investorCapital.update({
+            where: { investorId: id },
+            data: {
+              status: 'RECEIVED',
+              receivedById: caller.id,
+              receivedAt: new Date(),
+              receiptNote: note ?? null,
+            },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'InvestorCapital',
+              entityId: id,
+              action: 'investor.approved',
+              after: { status: 'RECEIVED' } as never,
+              reason: note ?? 'تأكيد استلام مبلغ المستثمر',
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.investorApproved,
+            payload: {
+              investorId: id,
+              message: 'تم اعتماد حسابك وتأكيد استلام مبلغ الاستثمار',
+            },
+          });
+          const updated = await db.investorProfile.findUnique({
+            where: { userId: id },
+            include: { capital: true, user: true },
+          });
+          const res = this.view(updated!);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
-  async reject(id: string, reason: string, caller: Caller) {
-    if (!reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب الرفض مطلوب', [{ path: 'reason' }]);
-    }
-    const profile = await this.requireProfile(id);
-    if (profile.user.status !== 'PENDING') {
-      throw new DomainError('INVALID_TRANSITION', 'لا يمكن رفض هذا الطلب');
-    }
-    await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      await db.user.update({
-        where: { id },
-        data: { status: 'REJECTED', rejectionReason: reason },
-      });
-      await db.investorCapital.update({
-        where: { investorId: id },
-        data: { status: 'REJECTED', rejectionReason: reason },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'InvestorCapital',
-          entityId: id,
-          action: 'investor.rejected',
-          after: { status: 'REJECTED', reason } as never,
-          reason,
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.userRejected,
-        payload: { userId: id, investorId: id, reason },
-      });
-    });
-    return this.getById(id);
+  async reject(id: string, reason: string, caller: Caller, idempotencyKey?: string) {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'investors.reject', id, reason, actorId: caller.id },
+      async ({ store }) => {
+        if (!reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب الرفض مطلوب', [{ path: 'reason' }]);
+        }
+        const profile = await this.requireProfile(id);
+        if (profile.user.status !== 'PENDING') {
+          throw new DomainError('INVALID_TRANSITION', 'لا يمكن رفض هذا الطلب');
+        }
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          await db.user.update({
+            where: { id },
+            data: { status: 'REJECTED', rejectionReason: reason },
+          });
+          await db.investorCapital.update({
+            where: { investorId: id },
+            data: { status: 'REJECTED', rejectionReason: reason },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'InvestorCapital',
+              entityId: id,
+              action: 'investor.rejected',
+              after: { status: 'REJECTED', reason } as never,
+              reason,
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.userRejected,
+            payload: { userId: id, investorId: id, reason },
+          });
+          const res = await this.getById(id);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   /** FINANCE_MANAGER posts the received cash into the capital account. */
-  async postCapital(id: string, caller: Caller) {
-    const profile = await this.requireProfile(id);
-    const capital = profile.capital;
-    if (!capital) throw new DomainError('NOT_FOUND', 'رأس مال المستثمر غير موجود');
-    if (capital.status === 'POSTED') return this.view(profile);
-    if (capital.status !== 'RECEIVED') {
-      throw new DomainError(
-        'CAPITAL_NOT_RECEIVED',
-        'لم يؤكد مدير المكتب استلام المبلغ بعد',
-      );
-    }
-    await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const entry = await this.ledger.postEntry(tx, {
-        reference: `INVESTOR-CAPITAL-${id}`,
-        debit: 'CASH_BANK',
-        credit: 'INVESTOR_CAPITAL',
-        creditPartyId: id,
-        amountCents: capital.amountCents,
-        createdBy: caller.id,
-        idempotencyKey: `investor-capital-${id}`,
-        note: 'رأس مال مستثمر مستلم',
-      });
-      await db.investorCapital.update({
-        where: { investorId: id },
-        data: {
-          status: 'POSTED',
-          postedById: caller.id,
-          postedAt: new Date(),
-          ledgerEntryId: entry.entryId,
-        },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'InvestorCapital',
-          entityId: id,
-          action: 'investor.capital-posted',
-          after: { status: 'POSTED', amountCents: capital.amountCents.toString() } as never,
-          reason: 'إضافة مبلغ المستثمر إلى رأس المال',
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.investorCapitalPosted,
-        payload: { investorId: id, message: 'تمت إضافة مبلغك إلى رأس مال المنصة' },
-      });
-    });
-    return this.getById(id);
+  async postCapital(id: string, caller: Caller, idempotencyKey?: string) {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'investors.postCapital', id, actorId: caller.id },
+      async ({ store }) => {
+        const profile = await this.requireProfile(id);
+        const capital = profile.capital;
+        if (!capital) throw new DomainError('NOT_FOUND', 'رأس مال المستثمر غير موجود');
+        if (capital.status === 'POSTED') {
+          const res = this.view(profile) as Record<string, unknown>;
+          await this.prisma.$transaction(async (tx) => { await store(tx, res); });
+          return res;
+        }
+        if (capital.status !== 'RECEIVED') {
+          throw new DomainError(
+            'CAPITAL_NOT_RECEIVED',
+            'لم يؤكد مدير المكتب استلام المبلغ بعد',
+          );
+        }
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const entry = await this.ledger.postEntry(tx, {
+            reference: `INVESTOR-CAPITAL-${id}`,
+            debit: 'CASH_BANK',
+            credit: 'INVESTOR_CAPITAL',
+            creditPartyId: id,
+            amountCents: capital.amountCents,
+            createdBy: caller.id,
+            idempotencyKey: `investor-capital-${id}`,
+            note: 'رأس مال مستثمر مستلم',
+          });
+          await db.investorCapital.update({
+            where: { investorId: id },
+            data: {
+              status: 'POSTED',
+              postedById: caller.id,
+              postedAt: new Date(),
+              ledgerEntryId: entry.entryId,
+            },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'InvestorCapital',
+              entityId: id,
+              action: 'investor.capital-posted',
+              after: { status: 'POSTED', amountCents: capital.amountCents.toString() } as never,
+              reason: 'إضافة مبلغ المستثمر إلى رأس المال',
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.investorCapitalPosted,
+            payload: { investorId: id, message: 'تمت إضافة مبلغك إلى رأس مال المنصة' },
+          });
+          const res = await this.getById(id);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   /** Called atomically from DealsService.approve(). */
@@ -400,81 +430,108 @@ export class InvestorsService {
   }
 
   /** Monthly DRAFT run — safe to repeat for the same month. */
-  async createProfitRun(monthKey: string, caller: Caller) {
-    const existing = await this.prisma.investorProfitRun.findUnique({
-      where: { monthKey },
-      include: { payouts: true },
-    });
-    if (existing) return existing;
-    const { start, end } = this.monthBounds(monthKey);
+  async createProfitRun(monthKey: string, caller: Caller, idempotencyKey?: string) {
+    return this.idempotency.run(
+      idempotencyKey,
+      { action: 'investors.createProfitRun', monthKey, actorId: caller.id },
+      async ({ store }) => {
+        const existing = await this.prisma.investorProfitRun.findUnique({
+          where: { monthKey },
+          include: { payouts: true },
+        });
+        if (existing) {
+          await this.prisma.$transaction(async (tx) => {
+            await store(tx, existing);
+          });
+          return existing;
+        }
+        const { start, end } = this.monthBounds(monthKey);
 
-    const shares = await this.prisma.investorDealShare.findMany({
-      where: {
-        status: 'ACTIVE',
-        monthKey,
-        createdAt: { gte: start, lt: end },
-      },
-    });
-    if (!shares.length) {
-      throw new DomainError('NOT_FOUND', 'لا توجد صفقات مشاركة في هذا الشهر');
-    }
-    const deals = await this.prisma.deal.findMany({
-      where: { id: { in: [...new Set(shares.map((s) => s.dealId))] } },
-      select: { id: true, status: true },
-    });
-    const cancelled = new Set(
-      deals.filter((d) => d.status === 'CANCELLED').map((d) => d.id),
-    );
-    const grouped = new Map<string, { total: bigint; shareIds: string[] }>();
-    for (const s of shares) {
-      if (cancelled.has(s.dealId)) continue;
-      const entry = grouped.get(s.investorId) ?? { total: 0n, shareIds: [] };
-      entry.total += s.profitCents;
-      entry.shareIds.push(s.id);
-      grouped.set(s.investorId, entry);
-    }
-    if (!grouped.size) {
-      throw new DomainError('NOT_FOUND', 'لا توجد أرباح مستحقة في هذا الشهر');
-    }
-
-    const totalCents = [...grouped.values()].reduce((sum, g) => sum + g.total, 0n);
-    return this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const run = await db.investorProfitRun.create({
-        data: {
-          monthKey,
-          totalCents,
-          createdById: caller.id,
-          payouts: {
-            create: [...grouped.entries()].map(([investorId, g]) => ({
-              investorId,
-              amountCents: g.total,
-              shareIds: g.shareIds as never,
-            })),
+        const shares = await this.prisma.investorDealShare.findMany({
+          where: {
+            status: 'ACTIVE',
+            monthKey,
+            createdAt: { gte: start, lt: end },
           },
-        },
-        include: { payouts: true },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'InvestorProfitRun',
-          entityId: run.id,
-          action: 'investor.profit-run-created',
-          after: { monthKey, totalCents: totalCents.toString() } as never,
-          reason: 'حساب أرباح المستثمرين عن الشهر',
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.investorProfitDue,
-        payload: {
-          monthKey,
-          notifyUserIds: [...grouped.keys()],
-        },
-      });
-      return run;
-    });
+        });
+        if (!shares.length) {
+          throw new DomainError('NOT_FOUND', 'لا توجد صفقات مشاركة في هذا الشهر');
+        }
+        const deals = await this.prisma.deal.findMany({
+          where: { id: { in: [...new Set(shares.map((s) => s.dealId))] } },
+          select: { id: true, status: true },
+        });
+        const cancelled = new Set(
+          deals.filter((d) => d.status === 'CANCELLED').map((d) => d.id),
+        );
+        const grouped = new Map<string, { total: bigint; shareIds: string[] }>();
+        for (const s of shares) {
+          if (cancelled.has(s.dealId)) continue;
+          const entry = grouped.get(s.investorId) ?? { total: 0n, shareIds: [] };
+          entry.total += s.profitCents;
+          entry.shareIds.push(s.id);
+          grouped.set(s.investorId, entry);
+        }
+        if (!grouped.size) {
+          throw new DomainError('NOT_FOUND', 'لا توجد أرباح مستحقة في هذا الشهر');
+        }
+
+        const totalCents = [...grouped.values()].reduce((sum, g) => sum + g.total, 0n);
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          let run;
+          try {
+            run = await db.investorProfitRun.create({
+              data: {
+                monthKey,
+                totalCents,
+                createdById: caller.id,
+                payouts: {
+                  create: [...grouped.entries()].map(([investorId, g]) => ({
+                    investorId,
+                    amountCents: g.total,
+                    shareIds: g.shareIds as never,
+                  })),
+                },
+              },
+              include: { payouts: true },
+            });
+          } catch (e) {
+            if ((e as { code?: string }).code === 'P2002') {
+              const winner = await db.investorProfitRun.findUnique({
+                where: { monthKey },
+                include: { payouts: true },
+              });
+              if (winner) {
+                await store(db, winner);
+                return winner;
+              }
+            }
+            throw e;
+          }
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'InvestorProfitRun',
+              entityId: run.id,
+              action: 'investor.profit-run-created',
+              after: { monthKey, totalCents: totalCents.toString() } as never,
+              reason: 'حساب أرباح المستثمرين عن الشهر',
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.investorProfitDue,
+            payload: {
+              monthKey,
+              notifyUserIds: [...grouped.keys()],
+            },
+          });
+          await store(db, run);
+          return run;
+        });
+      },
+    );
   }
 
   async listProfitRuns() {
@@ -494,86 +551,98 @@ export class InvestorsService {
   }
 
   /** FINANCE_MANAGER approves and pays the monthly run. */
-  async approveProfitRun(id: string, caller: Caller) {
-    const run = await this.getProfitRun(id);
-    if (run.status === 'APPROVED') return run;
+  async approveProfitRun(id: string, caller: Caller, idempotencyKey?: string) {
+    return this.idempotency.run(
+      idempotencyKey,
+      { action: 'investors.approveProfitRun', id, actorId: caller.id },
+      async ({ store }) => {
+        const run = await this.getProfitRun(id);
+        if (run.status === 'APPROVED') {
+          await this.prisma.$transaction(async (tx) => {
+            await store(tx, run);
+          });
+          return run;
+        }
 
-    return this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      for (const payout of run.payouts) {
-        const ref = `INVESTOR-PROFIT-${run.monthKey}-${payout.investorId}`;
-        const accrual = await this.ledger.postEntry(tx, {
-          reference: `${ref}-ACCRUE`,
-          debit: 'INVESTOR_PROFIT_EXPENSE',
-          credit: 'INVESTOR_PROFIT_PAYABLE',
-          creditPartyId: payout.investorId,
-          amountCents: payout.amountCents,
-          createdBy: caller.id,
-          idempotencyKey: `${ref}-accrue`,
-          note: `أرباح مستثمر عن ${run.monthKey}`,
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          for (const payout of run.payouts) {
+            const ref = `INVESTOR-PROFIT-${run.monthKey}-${payout.investorId}`;
+            const accrual = await this.ledger.postEntry(tx, {
+              reference: `${ref}-ACCRUE`,
+              debit: 'INVESTOR_PROFIT_EXPENSE',
+              credit: 'INVESTOR_PROFIT_PAYABLE',
+              creditPartyId: payout.investorId,
+              amountCents: payout.amountCents,
+              createdBy: caller.id,
+              idempotencyKey: `${ref}-accrue`,
+              note: `أرباح مستثمر عن ${run.monthKey}`,
+            });
+            const payment = await this.ledger.postEntry(tx, {
+              reference: `${ref}-PAY`,
+              debit: 'INVESTOR_PROFIT_PAYABLE',
+              credit: 'CASH_BANK',
+              debitPartyId: payout.investorId,
+              amountCents: payout.amountCents,
+              createdBy: caller.id,
+              idempotencyKey: `${ref}-pay`,
+              note: `صرف أرباح مستثمر عن ${run.monthKey}`,
+            });
+            const settlement = await db.settlement.create({
+              data: {
+                partyId: payout.investorId,
+                amountCents: payout.amountCents,
+                dueDate: new Date(),
+                status: 'EXECUTED',
+                approvedBy: caller.id,
+                approvedAt: new Date(),
+                executedAt: new Date(),
+                createdBy: caller.id,
+              },
+            });
+            await db.investorProfitPayout.update({
+              where: { id: payout.id },
+              data: {
+                status: 'PAID',
+                ledgerEntryId: payment.entryId || accrual.entryId,
+                settlementId: settlement.id,
+                paidAt: new Date(),
+              },
+            });
+            await this.outbox.append(tx, {
+              type: EVENTS.investorProfitPaid,
+              payload: {
+                investorId: payout.investorId,
+                monthKey: run.monthKey,
+                amountCents: payout.amountCents.toString(),
+                settlementId: settlement.id,
+              },
+            });
+          }
+          const updated = await db.investorProfitRun.update({
+            where: { id },
+            data: {
+              status: 'APPROVED',
+              approvedById: caller.id,
+              approvedAt: new Date(),
+            },
+            include: { payouts: true },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'InvestorProfitRun',
+              entityId: id,
+              action: 'investor.profit-run-approved',
+              after: { status: 'APPROVED', monthKey: run.monthKey } as never,
+              reason: 'اعتماد وصرف أرباح المستثمرين',
+            },
+          });
+          await store(db, updated);
+          return updated;
         });
-        const payment = await this.ledger.postEntry(tx, {
-          reference: `${ref}-PAY`,
-          debit: 'INVESTOR_PROFIT_PAYABLE',
-          credit: 'CASH_BANK',
-          debitPartyId: payout.investorId,
-          amountCents: payout.amountCents,
-          createdBy: caller.id,
-          idempotencyKey: `${ref}-pay`,
-          note: `صرف أرباح مستثمر عن ${run.monthKey}`,
-        });
-        const settlement = await db.settlement.create({
-          data: {
-            partyId: payout.investorId,
-            amountCents: payout.amountCents,
-            dueDate: new Date(),
-            status: 'EXECUTED',
-            approvedBy: caller.id,
-            approvedAt: new Date(),
-            executedAt: new Date(),
-            createdBy: caller.id,
-          },
-        });
-        await db.investorProfitPayout.update({
-          where: { id: payout.id },
-          data: {
-            status: 'PAID',
-            ledgerEntryId: payment.entryId || accrual.entryId,
-            settlementId: settlement.id,
-            paidAt: new Date(),
-          },
-        });
-        await this.outbox.append(tx, {
-          type: EVENTS.investorProfitPaid,
-          payload: {
-            investorId: payout.investorId,
-            monthKey: run.monthKey,
-            amountCents: payout.amountCents.toString(),
-            settlementId: settlement.id,
-          },
-        });
-      }
-      const updated = await db.investorProfitRun.update({
-        where: { id },
-        data: {
-          status: 'APPROVED',
-          approvedById: caller.id,
-          approvedAt: new Date(),
-        },
-        include: { payouts: true },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'InvestorProfitRun',
-          entityId: id,
-          action: 'investor.profit-run-approved',
-          after: { status: 'APPROVED', monthKey: run.monthKey } as never,
-          reason: 'اعتماد وصرف أرباح المستثمرين',
-        },
-      });
-      return updated;
-    });
+      },
+    );
   }
 }

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -43,11 +44,13 @@ export class CreditController {
     @Param('crusherId') crusherId: string,
     @Body(new ValidationPipe(limitSchema)) body: { limitCents: number },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     return this.credit.setLimit(
       crusherId,
       BigInt(body.limitCents),
       user.id,
+      idempotencyKey,
     );
   }
 
@@ -57,7 +60,8 @@ export class CreditController {
     @Param('crusherId') crusherId: string,
     @Body(new ValidationPipe(freezeSchema)) body: { reason: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.credit.freeze(crusherId, user.id, body.reason);
+    return this.credit.freeze(crusherId, user.id, body.reason, idempotencyKey);
   }
 }

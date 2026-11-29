@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   Query,
@@ -47,8 +48,9 @@ export class FarmerController {
     @Body(new ValidationPipe(linkSchema))
     body: { userId: string; collectorId: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.farmers.create(body, user.id);
+    return this.farmers.create(body, user.id, idempotencyKey);
   }
 
   @Get('farmers/aggregated-orders')
@@ -82,8 +84,9 @@ export class FarmerController {
     @CurrentUser() user: AuthUser,
     @Body(new ValidationPipe(feedSchema))
     body: { materialId: string; gradeId: string; weightKg: number },
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     const { id: farmerId } = await this.farmers.byUserId(user.id);
-    return this.farmers.feedRequest(farmerId, body);
+    return this.farmers.feedRequest(farmerId, body, idempotencyKey);
   }
 }

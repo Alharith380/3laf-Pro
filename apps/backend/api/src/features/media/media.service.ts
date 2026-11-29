@@ -5,6 +5,7 @@ import { basename, join } from 'path';
 import { PrismaService } from '../../database/prisma.service';
 import { DomainError } from '../../shared/domain/domain-error';
 import { config } from '../../shared/infrastructure/config';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 const ADMIN_ROLES = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
 
@@ -15,38 +16,52 @@ const ADMIN_ROLES = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
  */
 @Injectable()
 export class MediaService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   async upload(
     input: { url?: string; fileName?: string; contentBase64?: string },
     ownerId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    let url = input.url?.trim();
-    if (!url) {
-      if (!input.contentBase64) {
-        throw new DomainError('VALIDATION_ERROR', 'يلزم رابط صورة أو محتوى الصورة', [
-          { path: 'url' },
-          { path: 'contentBase64' },
-        ]);
-      }
-      const buffer = Buffer.from(input.contentBase64, 'base64');
-      if (buffer.length === 0) {
-        throw new DomainError('VALIDATION_ERROR', 'محتوى الصورة فارغ', [
-          { path: 'contentBase64' },
-        ]);
-      }
-      const id = randomUUID();
-      const safeName = basename(input.fileName ?? 'image').replace(/[^a-zA-Z0-9._-]/g, '_');
-      const dir = join(process.cwd(), config.mediaLocalDir);
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, `${id}-${safeName}`), buffer);
-      url = `/uploads/${id}-${safeName}`;
-    }
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'media.upload', ownerId, url: input.url ?? null, fileName: input.fileName ?? null, contentBase64: input.contentBase64 ?? null },
+      async ({ store }) => {
+        let url = input.url?.trim();
+        if (!url) {
+          if (!input.contentBase64) {
+            throw new DomainError('VALIDATION_ERROR', 'يلزم رابط صورة أو محتوى الصورة', [
+              { path: 'url' },
+              { path: 'contentBase64' },
+            ]);
+          }
+          const buffer = Buffer.from(input.contentBase64, 'base64');
+          if (buffer.length === 0) {
+            throw new DomainError('VALIDATION_ERROR', 'محتوى الصورة فارغ', [
+              { path: 'contentBase64' },
+            ]);
+          }
+          const id = randomUUID();
+          const safeName = basename(input.fileName ?? 'image').replace(/[^a-zA-Z0-9._-]/g, '_');
+          const dir = join(process.cwd(), config.mediaLocalDir);
+          if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, `${id}-${safeName}`), buffer);
+          url = `/uploads/${id}-${safeName}`;
+        }
 
-    const asset = await this.prisma.mediaAsset.create({
-      data: { url, ownerId },
-    });
-    return this.view(asset);
+        return this.prisma.$transaction(async (tx) => {
+          const asset = await tx.mediaAsset.create({
+            data: { url, ownerId },
+          });
+          const res = this.view(asset);
+          await store(tx, res);
+          return res;
+        });
+      },
+    );
   }
 
   async get(id: string, callerId: string, callerRole: string): Promise<Record<string, unknown>> {

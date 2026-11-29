@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   Query,
@@ -61,8 +62,12 @@ export class InvestorsController {
   @Post('profit-runs')
   @Roles('OWNER', 'FINANCE_MANAGER')
   @Audit({ entityType: 'InvestorProfitRun', action: 'investor.profit-run-created' })
-  createRun(@Body() body: { monthKey: string }, @CurrentUser() user: AuthUser) {
-    return this.investors.createProfitRun(body.monthKey, user);
+  createRun(
+    @Body() body: { monthKey: string },
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.investors.createProfitRun(body.monthKey, user, idempotencyKey);
   }
 
   @Get('profit-runs/:id')
@@ -74,8 +79,12 @@ export class InvestorsController {
   @Post('profit-runs/:id/approve')
   @Roles('FINANCE_MANAGER')
   @Audit({ entityType: 'InvestorProfitRun', action: 'investor.profit-run-approved' })
-  approveRun(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.investors.approveProfitRun(id, user);
+  approveRun(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.investors.approveProfitRun(id, user, idempotencyKey);
   }
 
   @Get(':id')
@@ -91,8 +100,9 @@ export class InvestorsController {
     @Param('id') id: string,
     @Body() body: { note?: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.investors.approve(id, body.note, user);
+    return this.investors.approve(id, body.note, user, idempotencyKey);
   }
 
   @Post(':id/reject')
@@ -102,14 +112,19 @@ export class InvestorsController {
     @Param('id') id: string,
     @Body() body: { reason: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.investors.reject(id, body.reason, user);
+    return this.investors.reject(id, body.reason, user, idempotencyKey);
   }
 
   @Post(':id/post-capital')
   @Roles('FINANCE_MANAGER')
   @Audit({ entityType: 'InvestorCapital', action: 'investor.capital-posted' })
-  postCapital(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.investors.postCapital(id, user);
+  postCapital(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.investors.postCapital(id, user, idempotencyKey);
   }
 }

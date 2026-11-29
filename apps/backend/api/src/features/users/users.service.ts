@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { DomainError } from '../../shared/domain/domain-error';
 import { hashPassword } from '../../shared/infrastructure/crypto';
@@ -11,6 +12,7 @@ import {
 } from '../../shared/domain/enum-guards';
 import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-query';
 import { skipOf, pageOf } from '../../shared/application/pagination';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 export interface ListUsersQuery {
   role?: string;
@@ -29,7 +31,10 @@ export interface ListUsersQuery {
  */
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   async list(query: ListUsersQuery): Promise<{
     data: Record<string, unknown>[];
@@ -86,7 +91,15 @@ export class UsersService {
   }
 
   async getById(id: string, viewerRole?: string): Promise<Record<string, unknown>> {
-    const user = await this.prisma.user.findUnique({
+    return this.getByIdIn(this.prisma, id, viewerRole);
+  }
+
+  private async getByIdIn(
+    db: Prisma.TransactionClient | PrismaService,
+    id: string,
+    viewerRole?: string,
+  ): Promise<Record<string, unknown>> {
+    const user = await db.user.findUnique({
       where: { id },
       select: {
         id: true,
@@ -119,74 +132,126 @@ export class UsersService {
       status?: string;
     },
     actorId: string,
+    actorRole: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const dup = await this.prisma.user.findUnique({ where: { phone: input.phone } });
-    if (dup) throw new DomainError('DUPLICATE_PHONE', 'رقم الهاتف مسجّل مسبقاً');
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'users.create', ...input, actorId },
+      async ({ store }) => {
+        const passwordHash = await hashPassword(input.password);
+        const res = await this.prisma.$transaction(async (tx) => {
+          const dup = await tx.user.findUnique({ where: { phone: input.phone } });
+          if (dup) throw new DomainError('DUPLICATE_PHONE', 'رقم الهاتف مسجّل مسبقاً');
 
-    const user = await this.prisma.user.create({
-      data: {
-        fullName: input.fullName,
-        phone: input.phone,
-        passwordHash: await hashPassword(input.password),
-        role: input.role as never,
-        status: (input.status as never) ?? 'ACTIVE',
-        companyName: input.companyName ?? null,
+          const user = await tx.user.create({
+            data: {
+              fullName: input.fullName,
+              phone: input.phone,
+              passwordHash,
+              role: input.role as never,
+              status: (input.status as never) ?? 'ACTIVE',
+              companyName: input.companyName ?? null,
+            },
+          });
+          await this.audit(actorId, actorRole, 'User', user.id, 'user.created', null, {
+            role: user.role,
+            status: user.status,
+          }, tx);
+          const view = await this.getByIdIn(tx, user.id);
+          await store(tx, view);
+          return view;
+        });
+        return res;
       },
-    });
-    await this.audit(actorId, 'User', user.id, 'user.created', null, {
-      role: user.role,
-      status: user.status,
-    });
-    return this.getById(user.id);
+    );
   }
 
   async patch(
     id: string,
     input: { fullName?: string; companyName?: string; phone?: string },
     actorId: string,
+    actorRole: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const before = await this.getById(id);
-    if (input.phone && input.phone !== before.phone) {
-      const dup = await this.prisma.user.findUnique({ where: { phone: input.phone } });
-      if (dup) throw new DomainError('DUPLICATE_PHONE', 'رقم الهاتف مسجّل مسبقاً');
-    }
-    await this.prisma.user.update({
-      where: { id },
-      data: {
-        ...(input.fullName !== undefined ? { fullName: input.fullName } : {}),
-        ...(input.companyName !== undefined
-          ? { companyName: input.companyName }
-          : {}),
-        ...(input.phone !== undefined ? { phone: input.phone } : {}),
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'users.patch', id, ...input, actorId },
+      async ({ store }) => {
+        const before = await this.getById(id);
+        return this.prisma.$transaction(async (tx) => {
+          const existing = await tx.user.findUnique({ where: { id } });
+          if (!existing) throw new DomainError('NOT_FOUND', 'المستخدم غير موجود');
+          if (input.phone && input.phone !== existing.phone) {
+            const dup = await tx.user.findUnique({ where: { phone: input.phone } });
+            if (dup) throw new DomainError('DUPLICATE_PHONE', 'رقم الهاتف مسجّل مسبقاً');
+          }
+          await tx.user.update({
+            where: { id },
+            data: {
+              ...(input.fullName !== undefined ? { fullName: input.fullName } : {}),
+              ...(input.companyName !== undefined
+                ? { companyName: input.companyName }
+                : {}),
+              ...(input.phone !== undefined ? { phone: input.phone } : {}),
+            },
+          });
+          const afterUser = await tx.user.findUnique({
+            where: { id },
+            select: {
+              id: true, fullName: true, phone: true, role: true, status: true,
+              companyName: true, rejectionReason: true, payoutAccount: true,
+              createdAt: true, updatedAt: true,
+            },
+          });
+          const after = (afterUser
+            ? { ...afterUser, payoutAccount: maskAccount(afterUser.payoutAccount) }
+            : before) as Record<string, unknown>;
+          await this.audit(actorId, actorRole, 'User', id, 'user.updated', before, after, tx);
+          await store(tx, after);
+          return after;
+        });
       },
-    });
-    const after = await this.getById(id);
-    await this.audit(actorId, 'User', id, 'user.updated', before, after);
-    return after;
+    );
   }
 
   /** OFFICE_MANAGER approves a pending registration (USR-1). */
-  async approve(id: string, actorId: string): Promise<Record<string, unknown>> {
-    const user = await this.requireUser(id);
-    if (user.status !== 'PENDING') {
-      throw new DomainError('INVALID_TRANSITION', 'الموافقة متاحة للطلبات المعلّقة فقط');
-    }
-    const before = { status: user.status };
-    const after = await this.prisma.user.update({
-      where: { id },
-      data: { status: 'ACTIVE', rejectionReason: null },
-    });
-    await this.audit(actorId, 'User', id, 'user.approved', before, {
-      status: after.status,
-    });
-    await this.emit(EVENTS.userApproved, {
-      userId: id,
-      actorId,
-      fullName: after.fullName,
-      before,
-      after: { status: after.status },
-    });
-    return this.getById(id);
+  async approve(
+    id: string,
+    actorId: string,
+    actorRole: string,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'users.approve', id, actorId },
+      async ({ store }) =>
+        this.prisma.$transaction(async (tx) => {
+          const user = await tx.user.findUnique({ where: { id } });
+          if (!user) throw new DomainError('NOT_FOUND', 'المستخدم غير موجود');
+          if (user.status !== 'PENDING') {
+            throw new DomainError('INVALID_TRANSITION', 'الموافقة متاحة للطلبات المعلّقة فقط');
+          }
+          const before = { status: user.status };
+          const after = await tx.user.update({
+            where: { id },
+            data: { status: 'ACTIVE', rejectionReason: null },
+          });
+          await this.audit(actorId, actorRole, 'User', id, 'user.approved', before, {
+            status: after.status,
+          }, tx);
+          await this.emit(EVENTS.userApproved, {
+            userId: id,
+            actorId,
+            fullName: after.fullName,
+            before,
+            after: { status: after.status },
+          }, tx);
+          const res = await this.getByIdIn(tx, id);
+          await store(tx, res);
+          return res;
+        }),
+    );
   }
 
   /** OFFICE_MANAGER rejects with a reason shown in rejectionReason. */
@@ -194,27 +259,40 @@ export class UsersService {
     id: string,
     reason: string,
     actorId: string,
+    actorRole: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب الرفض مطلوب', [
-        { path: 'reason' },
-      ]);
-    }
-    const user = await this.requireUser(id);
-    if (user.status !== 'PENDING') {
-      throw new DomainError('INVALID_TRANSITION', 'الرفض متاحة للطلبات المعلّقة فقط');
-    }
-    const before = { status: user.status };
-    const after = await this.prisma.user.update({
-      where: { id },
-      data: { status: 'REJECTED', rejectionReason: reason },
-    });
-    await this.audit(actorId, 'User', id, 'user.rejected', before, {
-      status: after.status,
-      reason,
-    });
-    await this.emit(EVENTS.userRejected, { userId: id, reason });
-    return this.getById(id);
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'users.reject', id, reason, actorId },
+      async ({ store }) => {
+        if (!reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب الرفض مطلوب', [
+            { path: 'reason' },
+          ]);
+        }
+        return this.prisma.$transaction(async (tx) => {
+          const user = await tx.user.findUnique({ where: { id } });
+          if (!user) throw new DomainError('NOT_FOUND', 'المستخدم غير موجود');
+          if (user.status !== 'PENDING') {
+            throw new DomainError('INVALID_TRANSITION', 'الرفض متاحة للطلبات المعلّقة فقط');
+          }
+          const before = { status: user.status };
+          const after = await tx.user.update({
+            where: { id },
+            data: { status: 'REJECTED', rejectionReason: reason },
+          });
+          await this.audit(actorId, actorRole, 'User', id, 'user.rejected', before, {
+            status: after.status,
+            reason,
+          }, tx);
+          await this.emit(EVENTS.userRejected, { userId: id, reason }, tx);
+          const res = await this.getByIdIn(tx, id);
+          await store(tx, res);
+          return res;
+        });
+      },
+    );
   }
 
   /**
@@ -225,36 +303,50 @@ export class UsersService {
     id: string,
     input: { password: string; reason: string },
     actorId: string,
+    actorRole: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!input.reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'السبب مطلوب لإعادة التعيين', [
-        { path: 'reason' },
-      ]);
-    }
-    if (!input.password || input.password.length < 6) {
-      throw new DomainError('VALIDATION_ERROR', 'كلمة المرور قصيرة', [
-        { path: 'password' },
-      ]);
-    }
-    const user = await this.requireUser(id);
-    const before = { tokenVersion: user.tokenVersion };
-    const updated = await this.prisma.user.update({
-      where: { id },
-      data: {
-        passwordHash: await hashPassword(input.password),
-        tokenVersion: { increment: 1 }, // invalidates old tokens immediately
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'users.resetPassword', id, reason: input.reason, actorId },
+      async ({ store }) => {
+        if (!input.reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'السبب مطلوب لإعادة التعيين', [
+            { path: 'reason' },
+          ]);
+        }
+        if (!input.password || input.password.length < 6) {
+          throw new DomainError('VALIDATION_ERROR', 'كلمة المرور قصيرة', [
+            { path: 'password' },
+          ]);
+        }
+        const passwordHash = await hashPassword(input.password);
+        return this.prisma.$transaction(async (tx) => {
+          const user = await tx.user.findUnique({ where: { id } });
+          if (!user) throw new DomainError('NOT_FOUND', 'المستخدم غير موجود');
+          const before = { tokenVersion: user.tokenVersion };
+          const updated = await tx.user.update({
+            where: { id },
+            data: {
+              passwordHash,
+              tokenVersion: { increment: 1 }, // invalidates old tokens immediately
+            },
+          });
+          await this.audit(actorId, actorRole, 'User', id, 'user.password-reset', before, {
+            tokenVersion: updated.tokenVersion,
+            reason: input.reason,
+          }, tx);
+          await this.emit(EVENTS.passwordReset, { userId: id, reason: input.reason }, tx);
+          const res = {
+            userId: id,
+            resetAt: new Date().toISOString(),
+            message: 'أُعيد تعيين كلمة المرور',
+          };
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-    await this.audit(actorId, 'User', id, 'user.password-reset', before, {
-      tokenVersion: updated.tokenVersion,
-      reason: input.reason,
-    });
-    await this.emit(EVENTS.passwordReset, { userId: id, reason: input.reason });
-    return {
-      userId: id,
-      resetAt: new Date().toISOString(),
-      message: 'أُعيد تعيين كلمة المرور',
-    };
+    );
   }
 
   /** OWNER / OFFICE_MANAGER freeze or unfreeze (USR-3). */
@@ -262,35 +354,48 @@ export class UsersService {
     id: string,
     input: { status: string; reason?: string },
     actorId: string,
+    actorRole: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!['FROZEN', 'ACTIVE', 'REJECTED'].includes(input.status)) {
-      throw new DomainError('VALIDATION_ERROR', 'حالة غير صالحة', [
-        { path: 'status' },
-      ]);
-    }
-    const user = await this.requireUser(id);
-    const before = { status: user.status };
-    const after = await this.prisma.user.update({
-      where: { id },
-      data: {
-        status: input.status as never,
-        ...(input.status === 'ACTIVE' ? { rejectionReason: null } : {}),
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'users.setStatus', id, ...input, actorId },
+      async ({ store }) => {
+        if (!['FROZEN', 'ACTIVE', 'REJECTED'].includes(input.status)) {
+          throw new DomainError('VALIDATION_ERROR', 'حالة غير صالحة', [
+            { path: 'status' },
+          ]);
+        }
+        return this.prisma.$transaction(async (tx) => {
+          const user = await tx.user.findUnique({ where: { id } });
+          if (!user) throw new DomainError('NOT_FOUND', 'المستخدم غير موجود');
+          const before = { status: user.status };
+          const after = await tx.user.update({
+            where: { id },
+            data: {
+              status: input.status as never,
+              ...(input.status === 'ACTIVE' ? { rejectionReason: null } : {}),
+            },
+          });
+          await this.audit(actorId, actorRole, 'User', id, 'user.status-changed', before, {
+            status: after.status,
+            reason: input.reason ?? null,
+          }, tx);
+          if (input.status === 'FROZEN') {
+            await this.emit(EVENTS.userFrozen, {
+              userId: id,
+              actorId,
+              reason: input.reason,
+              before,
+              after: { status: after.status },
+            }, tx);
+          }
+          const res = await this.getByIdIn(tx, id);
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-    await this.audit(actorId, 'User', id, 'user.status-changed', before, {
-      status: after.status,
-      reason: input.reason ?? null,
-    });
-    if (input.status === 'FROZEN') {
-      await this.emit(EVENTS.userFrozen, {
-        userId: id,
-        actorId,
-        reason: input.reason,
-        before,
-        after: { status: after.status },
-      });
-    }
-    return this.getById(id);
+    );
   }
 
   /** GET /users/:id/activity — last operations from audit. */
@@ -318,16 +423,19 @@ export class UsersService {
 
   private async audit(
     actorId: string,
+    actorRole: string,
     entityType: string,
     entityId: string,
     action: string,
     before: unknown,
     after: unknown,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
-    await this.prisma.auditEntry.create({
+    const db = tx ?? this.prisma;
+    await db.auditEntry.create({
       data: {
         actorId,
-        actorRole: 'OFFICE_MANAGER',
+        actorRole,
         entityType,
         entityId,
         action,
@@ -337,12 +445,14 @@ export class UsersService {
     });
   }
 
-  /** Writes the OutboxEvent in the current implicit tx via outbox table. */
+  /** Writes the OutboxEvent in the same transaction as the state change. */
   private async emit(
     type: string,
     payload: Record<string, unknown>,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
-    await this.prisma.outboxEvent.create({
+    const db = tx ?? this.prisma;
+    await db.outboxEvent.create({
       data: { eventType: type, payload: payload as never },
     });
   }

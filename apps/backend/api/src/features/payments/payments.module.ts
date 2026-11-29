@@ -10,10 +10,17 @@ import { CheckoutService } from './checkout.service';
 import { CheckoutController } from './checkout.controller';
 import { InvoicesService } from './invoices.service';
 import { InvoicesController } from './invoices.controller';
+import { PAYMENT_GATEWAY } from './payment-gateway.port';
+import { StripePaymentGateway } from './stripe-payment-gateway';
 
 @Module({
   imports: [GuaranteesModule, LedgerModule, OutboxModule, PricesModule, ShipmentModule],
-  providers: [PaymentsService, CheckoutService, InvoicesService],
+  providers: [
+    PaymentsService,
+    CheckoutService,
+    InvoicesService,
+    { provide: PAYMENT_GATEWAY, useClass: StripePaymentGateway },
+  ],
   controllers: [PaymentsController, CheckoutController, InvoicesController],
   exports: [PaymentsService, CheckoutService, InvoicesService],
 })

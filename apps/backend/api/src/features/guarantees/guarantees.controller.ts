@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   UseGuards,
@@ -49,8 +50,9 @@ export class GuaranteesController {
     @Body(new ValidationPipe(createSchema))
     body: { collectorId: string; capCents: number },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.guarantees.create(body, user.id);
+    return this.guarantees.create(body, user.id, idempotencyKey);
   }
 
   @Get(':id')
@@ -66,8 +68,9 @@ export class GuaranteesController {
     @Param('id') id: string,
     @Body(new ValidationPipe(signSchema)) body: { password: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.guarantees.sign(id, body, user.id);
+    return this.guarantees.sign(id, body, user.id, idempotencyKey);
   }
 
   @Post(':id/collect')
@@ -77,8 +80,9 @@ export class GuaranteesController {
     @Body(new ValidationPipe(collectSchema))
     body: { farmerId: string; amountCents: number; proofId: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.guarantees.collect(id, body, user.id);
+    return this.guarantees.collect(id, body, user.id, idempotencyKey);
   }
 
   @Post(':id/call')
@@ -88,7 +92,8 @@ export class GuaranteesController {
     @Body(new ValidationPipe(callSchema))
     body: { farmerId: string; amountCents: number },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.guarantees.call(id, body, user.id);
+    return this.guarantees.call(id, body, user.id, idempotencyKey);
   }
 }

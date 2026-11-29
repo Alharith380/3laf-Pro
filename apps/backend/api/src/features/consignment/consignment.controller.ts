@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   Query,
@@ -52,15 +53,20 @@ export class ConsignmentController {
       weightKg: number;
       dropPointId?: string;
     },
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     const { id: farmerId } = await this.farmers.byUserId(user.id);
-    return this.consignments.intake({ ...body, farmerId }, user.id);
+    return this.consignments.intake({ ...body, farmerId }, user.id, idempotencyKey);
   }
 
   @Post(':id/list')
   @Roles('OFFICE_MANAGER')
-  listForSale(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.consignments.listForSale(id, user.id);
+  listForSale(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.consignments.listForSale(id, user.id, idempotencyKey);
   }
 
   @Get(':id')
@@ -71,7 +77,11 @@ export class ConsignmentController {
 
   @Post(':id/settle')
   @Roles('FINANCE_MANAGER')
-  settle(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.consignments.settle(id, user.id);
+  settle(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.consignments.settle(id, user.id, idempotencyKey);
   }
 }

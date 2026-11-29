@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -43,12 +44,15 @@ export class MaterialsController {
 
   @Post()
   @Roles('OWNER')
-  create(@Body(new ValidationPipe(materialSchema)) body: {
-    name: string;
-    unit?: string;
-    status?: 'ACTIVE' | 'INACTIVE';
-  }) {
-    return this.materials.create(body);
+  create(
+    @Body(new ValidationPipe(materialSchema)) body: {
+      name: string;
+      unit?: string;
+      status?: 'ACTIVE' | 'INACTIVE';
+    },
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.materials.create(body, idempotencyKey);
   }
 
   @Patch(':id')
@@ -71,8 +75,9 @@ export class MaterialsController {
       name: 'FIRST' | 'SECOND' | 'THIRD';
       cleanliness?: 'NONE' | 'CLEAN' | 'ACCEPTABLE';
     },
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.materials.addGrade(id, body);
+    return this.materials.addGrade(id, body, idempotencyKey);
   }
 
   @Patch(':id/grades/:gradeId')

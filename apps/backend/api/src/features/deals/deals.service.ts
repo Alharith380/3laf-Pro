@@ -17,6 +17,7 @@ import { OutboxWriterImpl } from '../outbox';
 import { PricesService } from '../prices';
 import { SettingsService } from '../settings';
 import { PseudonymService, ShipmentService } from '../shipment';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
 
@@ -77,6 +78,7 @@ export class DealsService {
     private readonly settings: SettingsService,
     private readonly outbox: OutboxWriterImpl,
     private readonly pseudonym: PseudonymService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /** POST /deals/book — atomic first-booking-wins with a row lock. */
@@ -417,45 +419,52 @@ export class DealsService {
     return this.view(row, true);
   }
 
-  async approve(id: string, caller: Caller): Promise<Record<string, unknown>> {
-    const before = await this.requireById(id);
-    if (before.status !== 'PENDING_APPROVAL') {
-      throw new DomainError('INVALID_TRANSITION', 'لا يمكن اعتماد هذه الصفقة');
-    }
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.deal.update({
-        where: { id },
-        data: { status: 'APPROVED' },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Deal',
-          entityId: id,
-          action: 'deal.approved',
-          before: { status: before.status } as never,
-          after: { status: 'APPROVED' } as never,
-          reason: 'اعتماد الصفقة',
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.dealApproved,
-        payload: { dealId: id, buyerId: before.buyerId, sellerId: before.sellerId },
-      });
-      await this.investors.createSharesForDeal(
-        {
-          dealId: id,
-          priceCents: before.lockedPriceCents,
-          weightKg: before.lockedWeightKg,
-          approvedAt: new Date(),
-        },
-        tx,
-      );
-      return row;
-    });
-    return this.view(updated, true);
+  async approve(id: string, caller: Caller, idempotencyKey?: string): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'deals.approve', id, actorId: caller.id },
+      async ({ store }) => {
+        const before = await this.requireById(id);
+        if (before.status !== 'PENDING_APPROVAL') {
+          throw new DomainError('INVALID_TRANSITION', 'لا يمكن اعتماد هذه الصفقة');
+        }
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.deal.update({
+            where: { id },
+            data: { status: 'APPROVED' },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Deal',
+              entityId: id,
+              action: 'deal.approved',
+              before: { status: before.status } as never,
+              after: { status: 'APPROVED' } as never,
+              reason: 'اعتماد الصفقة',
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.dealApproved,
+            payload: { dealId: id, buyerId: before.buyerId, sellerId: before.sellerId },
+          });
+          await this.investors.createSharesForDeal(
+            {
+              dealId: id,
+              priceCents: before.lockedPriceCents,
+              weightKg: before.lockedWeightKg,
+              approvedAt: new Date(),
+            },
+            tx,
+          );
+          const res = await this.view(row, true);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   /**
@@ -468,107 +477,119 @@ export class DealsService {
     id: string,
     input: { reason: string; confirm: boolean },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!input.reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب الإلغاء مطلوب', [{ path: 'reason' }]);
-    }
-    const deal = await this.requireById(id);
-    this.requireParty(deal, caller);
-    const loaded = ['LOADING', 'IN_TRANSIT', 'DELIVERED', 'CLOSED'].includes(deal.status);
-    const penaltyCents = halfUpDiv(
-      deal.lockedPriceCents * deal.lockedWeightKg * BigInt(await this.settings.getNumber('latePenaltyBps', deal.createdAt)),
-      10_000n * 1_000n,
-    );
-    const requiresAdminApproval = deal.status === 'APPROVED';
-    if (!input.confirm) {
-      return {
-        allowed: !loaded,
-        ...(loaded ? { error: 'CANNOT_CANCEL_AFTER_LOADING' } : {}),
-        penaltyCents: loaded ? penaltyCents : 0n,
-        requiresAdminApproval,
-      };
-    }
-    if (loaded) {
-      if (ADMIN.includes(caller.role)) {
-        await this.unitOfWork.run(async (tx) => {
-          await this.ledger.postEntry(tx, {
-            reference: `DEAL-${id}-LATE-PENALTY`,
-            debit: 'CRUSHER_RECEIVABLE',
-            credit: 'BROKERAGE_FEE',
-            amountCents: penaltyCents,
-            createdBy: caller.id,
-            idempotencyKey: `late-penalty-${id}`,
-            note: input.reason,
-            debitPartyId: deal.buyerId,
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'deals.cancel', id, reason: input.reason, confirm: input.confirm, actorId: caller.id },
+      async ({ store }) => {
+        if (!input.reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب الإلغاء مطلوب', [{ path: 'reason' }]);
+        }
+        const deal = await this.requireById(id);
+        this.requireParty(deal, caller);
+        const loaded = ['LOADING', 'IN_TRANSIT', 'DELIVERED', 'CLOSED'].includes(deal.status);
+        const penaltyCents = halfUpDiv(
+          deal.lockedPriceCents * deal.lockedWeightKg * BigInt(await this.settings.getNumber('latePenaltyBps', deal.createdAt)),
+          10_000n * 1_000n,
+        );
+        const requiresAdminApproval = deal.status === 'APPROVED';
+        if (!input.confirm) {
+          const preview = {
+            allowed: !loaded,
+            ...(loaded ? { error: 'CANNOT_CANCEL_AFTER_LOADING' } : {}),
+            penaltyCents: loaded ? penaltyCents : 0n,
+            requiresAdminApproval,
+          };
+          await this.prisma.$transaction(async (tx) => {
+            await store(tx, preview);
+          });
+          return preview;
+        }
+        if (loaded) {
+          if (ADMIN.includes(caller.role)) {
+            await this.unitOfWork.run(async (tx) => {
+              await this.ledger.postEntry(tx, {
+                reference: `DEAL-${id}-LATE-PENALTY`,
+                debit: 'CRUSHER_RECEIVABLE',
+                credit: 'BROKERAGE_FEE',
+                amountCents: penaltyCents,
+                createdBy: caller.id,
+                idempotencyKey: `late-penalty-${id}`,
+                note: input.reason,
+                debitPartyId: deal.buyerId,
+              });
+              await this.outbox.append(tx, {
+                type: EVENTS.dealCancelled,
+                payload: { dealId: id, reason: input.reason, penaltyCents: penaltyCents.toString() },
+              });
+            });
+          }
+          throw new DomainError('CANNOT_CANCEL_AFTER_LOADING', 'الإلغاء بعد التحميل غير مسموح');
+        }
+        if (requiresAdminApproval && !ADMIN.includes(caller.role)) {
+          throw new DomainError('FORBIDDEN', 'الإلغاء بعد اعتماد الصفقة يحتاج موافقة الإدارة');
+        }
+        if (deal.status !== 'PENDING_APPROVAL' && deal.status !== 'APPROVED') {
+          throw new DomainError('INVALID_TRANSITION', 'لا يمكن إلغاء هذه الصفقة');
+        }
+
+        const amountCents = amountFrom(deal.lockedPriceCents, deal.lockedWeightKg);
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.deal.update({
+            where: { id },
+            data: { status: 'CANCELLED', cancelledReason: input.reason },
+          });
+          await this.investors.cancelSharesForDeal(id, tx);
+          await db.shipment.update({
+            where: { id: deal.shipmentId },
+            data: { status: 'CANCELLED' },
+          });
+          if (deal.paymentTerms === 'CREDIT' && caller.role === 'CRUSHER') {
+            await db.creditAccount.updateMany({
+              where: { crusherId: deal.buyerId },
+              data: { usedCents: { decrement: amountCents }, exposureCents: { decrement: amountCents } },
+            });
+          }
+          const farmer = await db.farmer.findUnique({
+            where: { userId: deal.buyerId },
+            select: { id: true, collectorId: true },
+          });
+          if (farmer) {
+            const guarantees = await db.guarantee.findMany({
+              where: { collectorId: farmer.collectorId ?? '', status: 'ACTIVE' },
+              orderBy: { createdAt: 'desc' },
+            });
+            if (guarantees[0]) {
+              await db.guarantee.update({
+                where: { id: guarantees[0].id },
+                data: { usedCents: { decrement: amountCents } },
+              });
+            }
+          }
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Deal',
+              entityId: id,
+              action: 'deal.cancelled',
+              before: { status: deal.status } as never,
+              after: { status: 'CANCELLED', reason: input.reason } as never,
+              reason: input.reason,
+            },
           });
           await this.outbox.append(tx, {
             type: EVENTS.dealCancelled,
-            payload: { dealId: id, reason: input.reason, penaltyCents: penaltyCents.toString() },
+            payload: { dealId: id, reason: input.reason, buyerId: deal.buyerId, sellerId: deal.sellerId },
           });
+          const res = await this.view(row, true);
+          await store(db, res);
+          return res;
         });
-      }
-      throw new DomainError('CANNOT_CANCEL_AFTER_LOADING', 'الإلغاء بعد التحميل غير مسموح');
-    }
-    if (requiresAdminApproval && !ADMIN.includes(caller.role)) {
-      throw new DomainError('FORBIDDEN', 'الإلغاء بعد اعتماد الصفقة يحتاج موافقة الإدارة');
-    }
-    if (deal.status !== 'PENDING_APPROVAL' && deal.status !== 'APPROVED') {
-      throw new DomainError('INVALID_TRANSITION', 'لا يمكن إلغاء هذه الصفقة');
-    }
-
-    const amountCents = amountFrom(deal.lockedPriceCents, deal.lockedWeightKg);
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.deal.update({
-        where: { id },
-        data: { status: 'CANCELLED', cancelledReason: input.reason },
-      });
-      await this.investors.cancelSharesForDeal(id, tx);
-      await db.shipment.update({
-        where: { id: deal.shipmentId },
-        data: { status: 'CANCELLED' },
-      });
-      if (deal.paymentTerms === 'CREDIT' && caller.role === 'CRUSHER') {
-        await db.creditAccount.updateMany({
-          where: { crusherId: deal.buyerId },
-          data: { usedCents: { decrement: amountCents }, exposureCents: { decrement: amountCents } },
-        });
-      }
-      const farmer = await db.farmer.findUnique({
-        where: { userId: deal.buyerId },
-        select: { id: true, collectorId: true },
-      });
-      if (farmer) {
-        const guarantees = await db.guarantee.findMany({
-          where: { collectorId: farmer.collectorId ?? '', status: 'ACTIVE' },
-          orderBy: { createdAt: 'desc' },
-        });
-        if (guarantees[0]) {
-          await db.guarantee.update({
-            where: { id: guarantees[0].id },
-            data: { usedCents: { decrement: amountCents } },
-          });
-        }
-      }
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Deal',
-          entityId: id,
-          action: 'deal.cancelled',
-          before: { status: deal.status } as never,
-          after: { status: 'CANCELLED', reason: input.reason } as never,
-          reason: input.reason,
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.dealCancelled,
-        payload: { dealId: id, reason: input.reason, buyerId: deal.buyerId, sellerId: deal.sellerId },
-      });
-      return row;
-    });
-    return this.view(updated, true);
+      },
+    );
   }
 
   async statement(id: string, caller: Caller): Promise<Record<string, unknown>> {
