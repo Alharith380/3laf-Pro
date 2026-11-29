@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-query';
 import { skipOf, pageOf } from '../../shared/application/pagination';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 export interface NotificationDto {
   id: string;
@@ -19,7 +20,10 @@ export interface NotificationDto {
  */
 @Injectable()
 export class NotificationsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   async list(
     userId: string,
@@ -42,32 +46,63 @@ export class NotificationsService {
     return { data: rows, meta: buildMeta(page.page, page.limit, total) };
   }
 
-  async markRead(userId: string, id: string): Promise<NotificationDto> {
-    const row = await this.prisma.notification.findFirst({
-      where: { id, userId },
-    });
-    if (!row) {
-      return {
-        id,
-        type: 'USER_APPROVED',
-        title: '',
-        message: '',
-        isRead: true,
-        createdAt: new Date(),
-      };
-    }
-    return this.prisma.notification.update({
-      where: { id },
-      data: { isRead: true },
-    });
+  async markRead(
+    userId: string,
+    id: string,
+    idempotencyKey?: string,
+  ): Promise<NotificationDto> {
+    return this.idempotency.run<NotificationDto>(
+      idempotencyKey,
+      { action: 'notifications.markRead', userId, id },
+      async ({ store }) => {
+        const row = await this.prisma.notification.findFirst({
+          where: { id, userId },
+        });
+        if (!row) {
+          const res: NotificationDto = {
+            id,
+            type: 'USER_APPROVED',
+            title: '',
+            message: '',
+            isRead: true,
+            createdAt: new Date(),
+          };
+          await this.prisma.$transaction(async (tx) => {
+            await store(tx, res);
+          });
+          return res;
+        }
+        return this.prisma.$transaction(async (tx) => {
+          const updated = await tx.notification.update({
+            where: { id },
+            data: { isRead: true },
+          });
+          await store(tx, updated);
+          return updated;
+        });
+      },
+    );
   }
 
-  async markAllRead(userId: string): Promise<{ updated: number }> {
-    const res = await this.prisma.notification.updateMany({
-      where: { userId, isRead: false },
-      data: { isRead: true },
-    });
-    return { updated: res.count };
+  async markAllRead(
+    userId: string,
+    idempotencyKey?: string,
+  ): Promise<{ updated: number }> {
+    return this.idempotency.run<{ updated: number }>(
+      idempotencyKey,
+      { action: 'notifications.markAllRead', userId },
+      async ({ store }) => {
+        return this.prisma.$transaction(async (tx) => {
+          const res = await tx.notification.updateMany({
+            where: { userId, isRead: false },
+            data: { isRead: true },
+          });
+          const out = { updated: res.count };
+          await store(tx, out);
+          return out;
+        });
+      },
+    );
   }
 
   /** Used by event handlers to fan out a notification. */

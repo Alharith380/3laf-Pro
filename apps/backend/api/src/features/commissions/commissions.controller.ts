@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Patch,
   Query,
   UseGuards,
@@ -63,7 +64,8 @@ export class CommissionsController {
       validFrom: string;
     },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.commissions.updateRates(body, user.id);
+    return this.commissions.updateRates(body, user.id, idempotencyKey);
   }
 }

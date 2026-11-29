@@ -58,8 +58,12 @@ export class CheckoutController {
   @Public()
   webhook(
     @Req() req: RawBodyRequest<Request>,
-    @Headers('stripe-signature') signature?: string,
+    @Headers('stripe-signature') stripeSignature?: string,
+    @Headers('x-webhook-signature') webhookSignature?: string,
   ) {
-    return this.checkout.handleWebhook(req.rawBody, signature);
+    return this.checkout.handleWebhook(
+      req.rawBody,
+      stripeSignature ?? webhookSignature,
+    );
   }
 }

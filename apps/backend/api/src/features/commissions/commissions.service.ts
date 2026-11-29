@@ -4,6 +4,7 @@ import { DomainError } from '../../shared/domain/domain-error';
 import { POLICY, EVENTS } from '../../shared/domain/constants';
 import { asPrisma } from '../../database/unit-of-work';
 import { Tx } from '../../shared/application/ports/unit-of-work';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 export interface RateView {
   brokerageBps: number;
@@ -20,7 +21,10 @@ export interface RateView {
  */
 @Injectable()
 export class CommissionsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   /** GET /commissions/rates — current rates (fallback: POLICY constants). */
   async currentRates(at: Date = new Date()): Promise<RateView> {
@@ -59,59 +63,67 @@ export class CommissionsService {
       validFrom: string;
     },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    for (const [k, v] of Object.entries({
-      brokerageBps: input.brokerageBps,
-      consignmentBps: input.consignmentBps,
-      collectorBps: input.collectorBps,
-    })) {
-      if (!Number.isInteger(v) || v < 0 || v > 10_000) {
-        throw new DomainError('VALIDATION_ERROR', `نسبة غير صالحة: ${k}`, [
-          { path: k },
-        ]);
-      }
-    }
-    const validFrom = new Date(input.validFrom);
-    const created = await this.prisma.$transaction(async (tx) => {
-      // Close the previous open version (no retroactive edits — COM-3).
-      await tx.commissionRate.updateMany({
-        where: { validTo: null, validFrom: { lt: validFrom } },
-        data: { validTo: validFrom },
-      });
-      const row = await tx.commissionRate.create({
-        data: {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'commissions.updateRates', ...input, actorId },
+      async ({ store }) => {
+        for (const [k, v] of Object.entries({
           brokerageBps: input.brokerageBps,
           consignmentBps: input.consignmentBps,
           collectorBps: input.collectorBps,
-          validFrom,
-          createdBy: actorId,
-        },
-      });
-      await tx.auditEntry.create({
-        data: {
-          actorId,
-          actorRole: 'OWNER',
-          entityType: 'CommissionRate',
-          entityId: row.id,
-          action: 'commission.rate-changed',
-          after: {
-            brokerageBps: input.brokerageBps,
-            consignmentBps: input.consignmentBps,
-            collectorBps: input.collectorBps,
-            validFrom: input.validFrom,
-          } as never,
-        },
-      });
-      return row;
-    });
-    return {
-      id: created.id,
-      brokerageBps: created.brokerageBps,
-      consignmentBps: created.consignmentBps,
-      collectorBps: created.collectorBps,
-      validFrom: created.validFrom,
-      validTo: created.validTo,
-    };
+        })) {
+          if (!Number.isInteger(v) || v < 0 || v > 10_000) {
+            throw new DomainError('VALIDATION_ERROR', `نسبة غير صالحة: ${k}`, [
+              { path: k },
+            ]);
+          }
+        }
+        const validFrom = new Date(input.validFrom);
+        return this.prisma.$transaction(async (tx) => {
+          // Close the previous open version (no retroactive edits — COM-3).
+          await tx.commissionRate.updateMany({
+            where: { validTo: null, validFrom: { lt: validFrom } },
+            data: { validTo: validFrom },
+          });
+          const row = await tx.commissionRate.create({
+            data: {
+              brokerageBps: input.brokerageBps,
+              consignmentBps: input.consignmentBps,
+              collectorBps: input.collectorBps,
+              validFrom,
+              createdBy: actorId,
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'OWNER',
+              entityType: 'CommissionRate',
+              entityId: row.id,
+              action: 'commission.rate-changed',
+              after: {
+                brokerageBps: input.brokerageBps,
+                consignmentBps: input.consignmentBps,
+                collectorBps: input.collectorBps,
+                validFrom: input.validFrom,
+              } as never,
+            },
+          });
+          const res: Record<string, unknown> = {
+            id: row.id,
+            brokerageBps: row.brokerageBps,
+            consignmentBps: row.consignmentBps,
+            collectorBps: row.collectorBps,
+            validFrom: row.validFrom,
+            validTo: row.validTo,
+          };
+          await store(tx, res);
+          return res;
+        });
+      },
+    );
   }
 
   /** GET /commissions/rates/history (COM-3). */

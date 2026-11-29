@@ -214,8 +214,10 @@ export class InvestorsService {
         if (!capital) throw new DomainError('NOT_FOUND', 'رأس مال المستثمر غير موجود');
         if (capital.status === 'POSTED') {
           const res = this.view(profile) as Record<string, unknown>;
-          await this.prisma.$transaction(async (tx) => { await store(tx, res); });
-          return res;
+          return this.prisma.$transaction(async (tx) => {
+            await store(tx, res);
+            return res;
+          });
         }
         if (capital.status !== 'RECEIVED') {
           throw new DomainError(
@@ -440,10 +442,10 @@ export class InvestorsService {
           include: { payouts: true },
         });
         if (existing) {
-          await this.prisma.$transaction(async (tx) => {
+          return this.prisma.$transaction(async (tx) => {
             await store(tx, existing);
+            return existing;
           });
-          return existing;
         }
         const { start, end } = this.monthBounds(monthKey);
 
@@ -558,10 +560,10 @@ export class InvestorsService {
       async ({ store }) => {
         const run = await this.getProfitRun(id);
         if (run.status === 'APPROVED') {
-          await this.prisma.$transaction(async (tx) => {
+          return this.prisma.$transaction(async (tx) => {
             await store(tx, run);
+            return run;
           });
-          return run;
         }
 
         return this.unitOfWork.run(async (tx) => {

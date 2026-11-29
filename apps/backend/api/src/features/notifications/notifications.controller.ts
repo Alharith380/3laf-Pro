@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Headers,
   Param,
   Patch,
   Query,
@@ -33,12 +34,19 @@ export class NotificationsController {
   }
 
   @Patch(':id/read')
-  read(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.notifications.markRead(user.id, id);
+  read(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.notifications.markRead(user.id, id, idempotencyKey);
   }
 
   @Patch('read-all')
-  readAll(@CurrentUser() user: AuthUser) {
-    return this.notifications.markAllRead(user.id);
+  readAll(
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.notifications.markAllRead(user.id, idempotencyKey);
   }
 }
