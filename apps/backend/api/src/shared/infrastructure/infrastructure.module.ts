@@ -7,6 +7,7 @@ import {
 import { PrismaModule } from '../../database/prisma.module';
 import { PrismaUnitOfWork } from '../../database/unit-of-work';
 import { EventBusImpl } from './event-bus.impl';
+import { IdempotencyService } from './idempotency.service';
 import { OutboxPublisher } from './outbox.publisher';
 
 /**
@@ -17,8 +18,8 @@ import { OutboxPublisher } from './outbox.publisher';
 @Global()
 @Module({
   imports: [PrismaModule],
-  providers: [PrismaUnitOfWork, EventBusImpl, OutboxPublisher],
-  exports: [PrismaUnitOfWork, EventBusImpl, OutboxPublisher],
+  providers: [PrismaUnitOfWork, EventBusImpl, OutboxPublisher, IdempotencyService],
+  exports: [PrismaUnitOfWork, EventBusImpl, OutboxPublisher, IdempotencyService],
 })
 export class InfrastructureModule implements OnModuleInit, OnApplicationShutdown {
   constructor(private readonly publisher: OutboxPublisher) {}

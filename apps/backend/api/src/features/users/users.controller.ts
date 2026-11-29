@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -48,7 +49,11 @@ export class UsersController {
   @Post()
   @Roles(...MANAGEMENT)
   @Audit({ entityType: 'User', action: 'user.created' })
-  create(@Body() body: Record<string, string>, @CurrentUser() user: AuthUser) {
+  create(
+    @Body() body: Record<string, string>,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
     return this.users.create(
       {
         fullName: body.fullName,
@@ -59,6 +64,8 @@ export class UsersController {
         status: body.status,
       },
       user.id,
+      user.role,
+      idempotencyKey,
     );
   }
 
@@ -75,15 +82,20 @@ export class UsersController {
     @Param('id') id: string,
     @Body() body: Record<string, string>,
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.users.patch(id, body, user.id);
+    return this.users.patch(id, body, user.id, user.role, idempotencyKey);
   }
 
   @Post(':id/approve')
   @Roles('OFFICE_MANAGER')
   @Audit({ entityType: 'User', action: 'user.approved' })
-  approve(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.users.approve(id, user.id);
+  approve(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.users.approve(id, user.id, user.role, idempotencyKey);
   }
 
   @Post(':id/reject')
@@ -93,8 +105,9 @@ export class UsersController {
     @Param('id') id: string,
     @Body() body: { reason: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.users.reject(id, body.reason, user.id);
+    return this.users.reject(id, body.reason, user.id, user.role, idempotencyKey);
   }
 
   @Post(':id/reset-password')
@@ -104,8 +117,9 @@ export class UsersController {
     @Param('id') id: string,
     @Body() body: { password: string; reason: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.users.resetPassword(id, body, user.id);
+    return this.users.resetPassword(id, body, user.id, user.role, idempotencyKey);
   }
 
   @Patch(':id/status')
@@ -115,8 +129,9 @@ export class UsersController {
     @Param('id') id: string,
     @Body() body: { status: string; reason?: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.users.setStatus(id, body, user.id);
+    return this.users.setStatus(id, body, user.id, user.role, idempotencyKey);
   }
 
   @Get(':id/activity')

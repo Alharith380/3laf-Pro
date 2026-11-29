@@ -73,8 +73,12 @@ export class DealsController {
 
   @Post(':id/approve')
   @Roles('OFFICE_MANAGER')
-  approve(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.deals.approve(id, user);
+  approve(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.deals.approve(id, user, idempotencyKey);
   }
 
   @Post(':id/cancel')
@@ -83,8 +87,9 @@ export class DealsController {
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body(new ValidationPipe(cancelSchema)) body: z.infer<typeof cancelSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.deals.cancel(id, body, user);
+    return this.deals.cancel(id, body, user, idempotencyKey);
   }
 
   @Get(':id/statement')

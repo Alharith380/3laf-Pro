@@ -6,6 +6,7 @@ import { EVENTS } from '../../shared/domain/constants';
 import { PricePort, LockedPriceResult } from '../../shared/application/ports/internal/price.port';
 import { MaterialsService } from '../materials';
 import { OutboxWriterImpl } from '../outbox';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 /**
  * Prices (B1 · Sprint 2 tickets 2.2/2.3).
@@ -19,6 +20,7 @@ export class PricesService implements PricePort {
     private readonly materials: MaterialsService,
     private readonly unitOfWork: PrismaUnitOfWork,
     private readonly outbox: OutboxWriterImpl,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /** GET /prices — the currently effective price for each material/grade. */
@@ -108,68 +110,76 @@ export class PricesService implements PricePort {
       validTo?: string | null;
     },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!Number.isInteger(input.priceCents) || input.priceCents <= 0) {
-      throw new DomainError('VALIDATION_ERROR', 'السعر يجب أن يكون عدداً صحيحاً موجباً بالسنت', [
-        { path: 'priceCents' },
-      ]);
-    }
-    await this.materials.requirePair(input.materialId, input.gradeId);
-    const validFrom = input.validFrom ? new Date(input.validFrom) : new Date();
-    if (Number.isNaN(validFrom.getTime())) {
-      throw new DomainError('VALIDATION_ERROR', 'تاريخ النفاذ غير صالح', [
-        { path: 'validFrom' },
-      ]);
-    }
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'prices.approve', ...input, actorId },
+      async ({ store }) => {
+        if (!Number.isInteger(input.priceCents) || input.priceCents <= 0) {
+          throw new DomainError('VALIDATION_ERROR', 'السعر يجب أن يكون عدداً صحيحاً موجباً بالسنت', [
+            { path: 'priceCents' },
+          ]);
+        }
+        await this.materials.requirePair(input.materialId, input.gradeId);
+        const validFrom = input.validFrom ? new Date(input.validFrom) : new Date();
+        if (Number.isNaN(validFrom.getTime())) {
+          throw new DomainError('VALIDATION_ERROR', 'تاريخ النفاذ غير صالح', [
+            { path: 'validFrom' },
+          ]);
+        }
 
-    const created = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      await db.priceRecord.updateMany({
-        where: {
-          materialId: input.materialId,
-          gradeId: input.gradeId,
-          validTo: null,
-          validFrom: { lt: validFrom },
-        },
-        data: { validTo: validFrom },
-      });
-      const row = await db.priceRecord.create({
-        data: {
-          materialId: input.materialId,
-          gradeId: input.gradeId,
-          priceCents: BigInt(input.priceCents),
-          approvedBy: actorId,
-          validFrom,
-          validTo: input.validTo ? new Date(input.validTo) : null,
-        },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId,
-          actorRole: 'OWNER',
-          entityType: 'PriceRecord',
-          entityId: row.id,
-          action: 'price.approved',
-          after: {
-            materialId: input.materialId,
-            gradeId: input.gradeId,
-            priceCents: input.priceCents,
-            validFrom: validFrom.toISOString(),
-          } as never,
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.priceChanged,
-        payload: {
-          materialId: input.materialId,
-          gradeId: input.gradeId,
-          priceCents: input.priceCents.toString(),
-          validFrom: validFrom.toISOString(),
-        },
-      });
-      return row;
-    });
-    return this.view(created);
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          await db.priceRecord.updateMany({
+            where: {
+              materialId: input.materialId,
+              gradeId: input.gradeId,
+              validTo: null,
+              validFrom: { lt: validFrom },
+            },
+            data: { validTo: validFrom },
+          });
+          const row = await db.priceRecord.create({
+            data: {
+              materialId: input.materialId,
+              gradeId: input.gradeId,
+              priceCents: BigInt(input.priceCents),
+              approvedBy: actorId,
+              validFrom,
+              validTo: input.validTo ? new Date(input.validTo) : null,
+            },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'OWNER',
+              entityType: 'PriceRecord',
+              entityId: row.id,
+              action: 'price.approved',
+              after: {
+                materialId: input.materialId,
+                gradeId: input.gradeId,
+                priceCents: input.priceCents,
+                validFrom: validFrom.toISOString(),
+              } as never,
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.priceChanged,
+            payload: {
+              materialId: input.materialId,
+              gradeId: input.gradeId,
+              priceCents: input.priceCents.toString(),
+              validFrom: validFrom.toISOString(),
+            },
+          });
+          const res = this.view(row);
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   /** PricePort: price effective at the booking date. */

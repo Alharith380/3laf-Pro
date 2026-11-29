@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { DeliveryService } from './delivery.service';
 import { CurrentUser } from '../../shared/presentation/decorators/current-user';
@@ -87,8 +87,9 @@ export class DeliveryController {
     @CurrentUser() user: AuthUser,
     @Param('dealId') dealId: string,
     @Body(new ValidationPipe(loadSchema)) body: z.infer<typeof loadSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.delivery.load(dealId, body, user);
+    return this.delivery.load(dealId, body, user, idempotencyKey);
   }
 
   @Post(':dealId/receive')
@@ -97,8 +98,9 @@ export class DeliveryController {
     @CurrentUser() user: AuthUser,
     @Param('dealId') dealId: string,
     @Body(new ValidationPipe(receiveSchema)) body: z.infer<typeof receiveSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.delivery.receive(dealId, body, user);
+    return this.delivery.receive(dealId, body, user, idempotencyKey);
   }
 
   @Post(':dealId/confirm')
@@ -107,8 +109,9 @@ export class DeliveryController {
     @CurrentUser() user: AuthUser,
     @Param('dealId') dealId: string,
     @Body(new ValidationPipe(confirmSchema)) body: z.infer<typeof confirmSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.delivery.confirm(dealId, body, user);
+    return this.delivery.confirm(dealId, body, user, false, idempotencyKey);
   }
 
   @Post(':dealId/confirm-on-behalf')
@@ -117,7 +120,8 @@ export class DeliveryController {
     @CurrentUser() user: AuthUser,
     @Param('dealId') dealId: string,
     @Body(new ValidationPipe(onBehalfSchema)) body: z.infer<typeof onBehalfSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.delivery.confirmOnBehalf(dealId, body, user);
+    return this.delivery.confirmOnBehalf(dealId, body, user, idempotencyKey);
   }
 }

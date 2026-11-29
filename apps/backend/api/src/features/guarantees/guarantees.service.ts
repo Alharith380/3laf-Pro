@@ -10,6 +10,7 @@ import {
 } from '../../shared/application/ports/internal/guarantee.port';
 import { EVENTS, POLICY } from '../../shared/domain/constants';
 import { verifyPassword } from '../../shared/infrastructure/crypto';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 /**
  * Guarantees (B2 · Sprint 3 tickets 3.2/3.3, Sprint 7 tickets 7.2/7.3).
@@ -18,7 +19,10 @@ import { verifyPassword } from '../../shared/infrastructure/crypto';
  */
 @Injectable()
 export class GuaranteesService implements GuaranteePort {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   async list(): Promise<Record<string, unknown>[]> {
     const rows = await this.prisma.guarantee.findMany({
@@ -31,39 +35,51 @@ export class GuaranteesService implements GuaranteePort {
   async create(
     input: { collectorId: string; capCents: number },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (input.capCents <= 0) {
-      throw new DomainError('VALIDATION_ERROR', 'السقف يجب أن يكون موجباً');
-    }
-    if (input.capCents > POLICY.guaranteeCapCents) {
-      throw new DomainError(
-        'GUARANTEE_CAP_EXCEEDED',
-        'السقف يتجاوز الحد الأقصى المسموح',
-      );
-    }
-    const collector = await this.prisma.user.findFirst({
-      where: { id: input.collectorId, role: 'MILK_COLLECTOR' },
-    });
-    if (!collector) throw new DomainError('NOT_FOUND', 'الحالب غير موجود');
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'guarantees.create', ...input, actorId },
+      async ({ store }) => {
+        if (input.capCents <= 0) {
+          throw new DomainError('VALIDATION_ERROR', 'السقف يجب أن يكون موجباً');
+        }
+        if (input.capCents > POLICY.guaranteeCapCents) {
+          throw new DomainError(
+            'GUARANTEE_CAP_EXCEEDED',
+            'السقف يتجاوز الحد الأقصى المسموح',
+          );
+        }
+        const collector = await this.prisma.user.findFirst({
+          where: { id: input.collectorId, role: 'MILK_COLLECTOR' },
+        });
+        if (!collector) throw new DomainError('NOT_FOUND', 'الحالب غير موجود');
 
-    const guarantee = await this.prisma.guarantee.create({
-      data: {
-        collectorId: input.collectorId,
-        capCents: BigInt(input.capCents),
-        status: 'DRAFT',
+        const res = await this.prisma.$transaction(async (tx) => {
+          const created = await tx.guarantee.create({
+            data: {
+              collectorId: input.collectorId,
+              capCents: BigInt(input.capCents),
+              status: 'DRAFT',
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'OFFICE_MANAGER',
+              entityType: 'Guarantee',
+              entityId: created.id,
+              action: 'guarantee.created',
+              after: { capCents: input.capCents } as never,
+            },
+          });
+          const view = this.view(created);
+          await store(tx, view);
+          return view;
+        });
+        return res;
       },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'OFFICE_MANAGER',
-        entityType: 'Guarantee',
-        entityId: guarantee.id,
-        action: 'guarantee.created',
-        after: { capCents: input.capCents } as never,
-      },
-    });
-    return this.view(guarantee);
+    );
   }
 
   /** POST /guarantees/:id/sign — password recheck ⇒ ACTIVE (GUA-1). */
@@ -71,41 +87,53 @@ export class GuaranteesService implements GuaranteePort {
     id: string,
     input: { password: string },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const guarantee = await this.prisma.guarantee.findUnique({ where: { id } });
-    if (!guarantee) throw new DomainError('NOT_FOUND', 'عقد الكفالة غير موجود');
-    if (guarantee.status !== 'DRAFT') {
-      throw new DomainError('INVALID_TRANSITION', 'التوقيع متاحة للمسودات فقط');
-    }
-    const actor = await this.prisma.user.findUnique({ where: { id: actorId } });
-    if (!actor || !(await verifyPassword(actor.passwordHash, input.password))) {
-      throw new DomainError(
-        'PASSWORD_RECHECK_REQUIRED',
-        'يلزم إدخال كلمة المرور مجدداً',
-      );
-    }
-    const updated = await this.prisma.guarantee.update({
-      where: { id },
-      data: { status: 'ACTIVE', signedAt: new Date() },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: actor.role,
-        entityType: 'Guarantee',
-        entityId: id,
-        action: 'guarantee.signed',
-        before: { status: 'DRAFT' } as never,
-        after: { status: 'ACTIVE' } as never,
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'guarantees.sign', id, actorId },
+      async ({ store }) => {
+        const guarantee = await this.prisma.guarantee.findUnique({ where: { id } });
+        if (!guarantee) throw new DomainError('NOT_FOUND', 'عقد الكفالة غير موجود');
+        if (guarantee.status !== 'DRAFT') {
+          throw new DomainError('INVALID_TRANSITION', 'التوقيع متاحة للمسودات فقط');
+        }
+        const actor = await this.prisma.user.findUnique({ where: { id: actorId } });
+        if (!actor || !(await verifyPassword(actor.passwordHash, input.password))) {
+          throw new DomainError(
+            'PASSWORD_RECHECK_REQUIRED',
+            'يلزم إدخال كلمة المرور مجدداً',
+          );
+        }
+        const res = await this.prisma.$transaction(async (tx) => {
+          const next = await tx.guarantee.update({
+            where: { id },
+            data: { status: 'ACTIVE', signedAt: new Date() },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: actor.role,
+              entityType: 'Guarantee',
+              entityId: id,
+              action: 'guarantee.signed',
+              before: { status: 'DRAFT' } as never,
+              after: { status: 'ACTIVE' } as never,
+            },
+          });
+          await tx.outboxEvent.create({
+            data: {
+              eventType: EVENTS.guaranteeSigned,
+              payload: { guaranteeId: id, collectorId: guarantee.collectorId } as never,
+            },
+          });
+          const view = this.view(next);
+          await store(tx, view);
+          return view;
+        });
+        return res;
       },
-    });
-    await this.prisma.outboxEvent.create({
-      data: {
-        eventType: EVENTS.guaranteeSigned,
-        payload: { guaranteeId: id, collectorId: guarantee.collectorId } as never,
-      },
-    });
-    return this.view(updated);
+    );
   }
 
   async getById(id: string): Promise<Record<string, unknown>> {
@@ -206,94 +234,100 @@ export class GuaranteesService implements GuaranteePort {
     id: string,
     input: { farmerId: string; amountCents: number; proofId: string },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const guarantee = await this.prisma.guarantee.findUnique({ where: { id } });
-    if (!guarantee || guarantee.status !== 'ACTIVE') {
-      throw new DomainError('NO_ACTIVE_GUARANTEE', 'الكفالة غير نافذة');
-    }
-    if (!input.proofId) {
-      throw new DomainError('EVIDENCE_REQUIRED', 'إثبات التحويل مطلوب');
-    }
-    if (input.amountCents <= 0) {
-      throw new DomainError('VALIDATION_ERROR', 'المبلغ يجب أن يكون موجباً');
-    }
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'guarantees.collect', id, ...input, actorId },
+      async ({ store }) => {
+        const guarantee = await this.prisma.guarantee.findUnique({ where: { id } });
+        if (!guarantee || guarantee.status !== 'ACTIVE') {
+          throw new DomainError('NO_ACTIVE_GUARANTEE', 'الكفالة غير نافذة');
+        }
+        if (!input.proofId) {
+          throw new DomainError('EVIDENCE_REQUIRED', 'إثبات التحويل مطلوب');
+        }
+        if (input.amountCents <= 0) {
+          throw new DomainError('VALIDATION_ERROR', 'المبلغ يجب أن يكون موجباً');
+        }
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const debts = await tx.debt.findMany({
-        where: { farmerId: input.farmerId, status: { in: ['OPEN', 'PARTIALLY_PAID'] } },
-        orderBy: { createdAt: 'asc' },
-      });
-      let remaining = BigInt(input.amountCents);
-      let settled = 0n;
-      const touched: string[] = [];
-      for (const debt of debts) {
-        if (remaining <= 0n) break;
-        const owed = debt.amountCents - debt.paidCents;
-        const pay = owed < remaining ? owed : remaining;
-        const newPaid = debt.paidCents + pay;
-        await tx.debt.update({
-          where: { id: debt.id },
-          data: {
-            paidCents: newPaid,
-            status: newPaid >= debt.amountCents ? 'COLLECTED' : 'PARTIALLY_PAID',
-          },
-        });
-        settled += pay;
-        remaining -= pay;
-        touched.push(debt.id);
-      }
+        return this.prisma.$transaction(async (tx) => {
+          const debts = await tx.debt.findMany({
+            where: { farmerId: input.farmerId, status: { in: ['OPEN', 'PARTIALLY_PAID'] } },
+            orderBy: { createdAt: 'asc' },
+          });
+          let remaining = BigInt(input.amountCents);
+          let settled = 0n;
+          const touched: string[] = [];
+          for (const debt of debts) {
+            if (remaining <= 0n) break;
+            const owed = debt.amountCents - debt.paidCents;
+            const pay = owed < remaining ? owed : remaining;
+            const newPaid = debt.paidCents + pay;
+            await tx.debt.update({
+              where: { id: debt.id },
+              data: {
+                paidCents: newPaid,
+                status: newPaid >= debt.amountCents ? 'COLLECTED' : 'PARTIALLY_PAID',
+              },
+            });
+            settled += pay;
+            remaining -= pay;
+            touched.push(debt.id);
+          }
 
-      // 1% collector commission — posted only after finance confirms.
-      const commission = (settled * BigInt(POLICY.collectorBps)) / 10_000n;
-      if (commission > 0n) {
-        await tx.commission.create({
-          data: {
-            type: 'COLLECTOR',
-            amountCents: commission,
-            partyId: actorId,
-            reference: `GUA-${id}`,
-          },
-        });
-      }
+          // 1% collector commission — posted only after finance confirms.
+          const commission = (settled * BigInt(POLICY.collectorBps)) / 10_000n;
+          if (commission > 0n) {
+            await tx.commission.create({
+              data: {
+                type: 'COLLECTOR',
+                amountCents: commission,
+                partyId: actorId,
+                reference: `GUA-${id}`,
+              },
+            });
+          }
 
-      await tx.outboxEvent.create({
-        data: {
-          eventType: EVENTS.debtCollected,
-          payload: {
+          await tx.outboxEvent.create({
+            data: {
+              eventType: EVENTS.debtCollected,
+              payload: {
+                guaranteeId: id,
+                farmerId: input.farmerId,
+                settledCents: settled.toString(),
+                proofId: input.proofId,
+              } as never,
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'MILK_COLLECTOR',
+              entityType: 'Guarantee',
+              entityId: id,
+              action: 'debt.collected',
+              after: {
+                farmerId: input.farmerId,
+                settledCents: settled.toString(),
+                proofId: input.proofId,
+              } as never,
+              reason: 'تحصيل دين فلاح',
+            },
+          });
+          const res = {
             guaranteeId: id,
             farmerId: input.farmerId,
-            settledCents: settled.toString(),
-            proofId: input.proofId,
-          } as never,
-        },
-      });
-      return { settled, remaining, commission, touched };
-    });
-
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'MILK_COLLECTOR',
-        entityType: 'Guarantee',
-        entityId: id,
-        action: 'debt.collected',
-        after: {
-          farmerId: input.farmerId,
-          settledCents: result.settled.toString(),
-          proofId: input.proofId,
-        } as never,
-        reason: 'تحصيل دين فلاح',
+            settledCents: settled,
+            remainingCents: remaining,
+            commissionCents: commission,
+            debtsClosed: touched.length,
+          };
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-
-    return {
-      guaranteeId: id,
-      farmerId: input.farmerId,
-      settledCents: result.settled,
-      remainingCents: result.remaining,
-      commissionCents: result.commission,
-      debtsClosed: result.touched.length,
-    };
+    );
   }
 
   /**
@@ -304,73 +338,79 @@ export class GuaranteesService implements GuaranteePort {
     id: string,
     input: { farmerId: string; amountCents: number },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const outcome = await this.prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<
-        { id: string; capCents: bigint; usedCents: bigint; status: string }[]
-      >`SELECT id, "capCents", "usedCents", status FROM "Guarantee"
-          WHERE id = ${id} FOR UPDATE`;
-      if (rows.length === 0) {
-        throw new DomainError('NOT_FOUND', 'عقد الكفالة غير موجود');
-      }
-      const g = rows[0];
-      if (g.status !== 'ACTIVE') {
-        throw new DomainError('NO_ACTIVE_GUARANTEE', 'الكفالة غير نافذة');
-      }
-      const amount = BigInt(input.amountCents);
-      const remaining = g.capCents - g.usedCents;
-      if (amount > remaining) {
-        throw new DomainError(
-          'GUARANTEE_CAP_EXCEEDED',
-          'الاستدعاء يتجاوز السقف المتبقي',
-        );
-      }
-      await tx.guarantee.update({
-        where: { id },
-        data: { usedCents: { increment: amount } },
-      });
-      const farmer = await tx.farmer.findUnique({
-        where: { id: input.farmerId },
-      });
-      if (!farmer) throw new DomainError('NOT_FOUND', 'الفلاح غير موجود');
-      await tx.farmer.update({
-        where: { id: input.farmerId },
-        data: { balanceCents: { decrement: amount } },
-      });
-      await tx.outboxEvent.create({
-        data: {
-          eventType: EVENTS.debtCollected,
-          payload: {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'guarantees.call', id, ...input, actorId },
+      async ({ store }) => {
+        return this.prisma.$transaction(async (tx) => {
+          const rows = await tx.$queryRaw<
+            { id: string; capCents: bigint; usedCents: bigint; status: string }[]
+          >`SELECT id, "capCents", "usedCents", status FROM "Guarantee"
+              WHERE id = ${id} FOR UPDATE`;
+          if (rows.length === 0) {
+            throw new DomainError('NOT_FOUND', 'عقد الكفالة غير موجود');
+          }
+          const g = rows[0];
+          if (g.status !== 'ACTIVE') {
+            throw new DomainError('NO_ACTIVE_GUARANTEE', 'الكفالة غير نافذة');
+          }
+          const amount = BigInt(input.amountCents);
+          const remaining = g.capCents - g.usedCents;
+          if (amount > remaining) {
+            throw new DomainError(
+              'GUARANTEE_CAP_EXCEEDED',
+              'الاستدعاء يتجاوز السقف المتبقي',
+            );
+          }
+          await tx.guarantee.update({
+            where: { id },
+            data: { usedCents: { increment: amount } },
+          });
+          const farmer = await tx.farmer.findUnique({
+            where: { id: input.farmerId },
+          });
+          if (!farmer) throw new DomainError('NOT_FOUND', 'الفلاح غير موجود');
+          await tx.farmer.update({
+            where: { id: input.farmerId },
+            data: { balanceCents: { decrement: amount } },
+          });
+          await tx.outboxEvent.create({
+            data: {
+              eventType: EVENTS.debtCollected,
+              payload: {
+                guaranteeId: id,
+                farmerId: input.farmerId,
+                calledCents: amount.toString(),
+              } as never,
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'FINANCE_MANAGER',
+              entityType: 'Guarantee',
+              entityId: id,
+              action: 'guarantee.called',
+              after: {
+                farmerId: input.farmerId,
+                amountCents: input.amountCents,
+              } as never,
+              reason: 'تفعيل كفالة عند عجز الفلاح',
+            },
+          });
+          const res = {
             guaranteeId: id,
             farmerId: input.farmerId,
-            calledCents: amount.toString(),
-          } as never,
-        },
-      });
-      return { amount, remainingBefore: remaining };
-    });
-
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'FINANCE_MANAGER',
-        entityType: 'Guarantee',
-        entityId: id,
-        action: 'guarantee.called',
-        after: {
-          farmerId: input.farmerId,
-          amountCents: input.amountCents,
-        } as never,
-        reason: 'تفعيل كفالة عند عجز الفلاح',
+            calledCents: amount,
+            remainingCents: remaining - amount,
+          };
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-
-    return {
-      guaranteeId: id,
-      farmerId: input.farmerId,
-      calledCents: outcome.amount,
-      remainingCents: outcome.remainingBefore - outcome.amount,
-    };
+    );
   }
 
   private view(g: {

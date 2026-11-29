@@ -9,6 +9,7 @@ import {
   CreditPort,
 } from '../../shared/application/ports/internal/credit.port';
 import { POLICY, EVENTS } from '../../shared/domain/constants';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 /**
  * Credit accounts (B2 · Sprint 2, ticket 2.1).
@@ -17,7 +18,10 @@ import { POLICY, EVENTS } from '../../shared/domain/constants';
  */
 @Injectable()
 export class CreditService implements CreditPort {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   /** B2 2.1 — create/ensure an account for a crusher. */
   async ensureAccount(crusherId: string): Promise<void> {
@@ -167,27 +171,39 @@ export class CreditService implements CreditPort {
     crusherId: string,
     limitCents: bigint,
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    await this.ensureAccount(crusherId);
-    const before = await this.prisma.creditAccount.findUnique({
-      where: { crusherId },
-    });
-    const acc = await this.prisma.creditAccount.update({
-      where: { crusherId },
-      data: { limitCents },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'OWNER',
-        entityType: 'CreditAccount',
-        entityId: crusherId,
-        action: 'credit.limit-changed',
-        before: { limitCents: before?.limitCents.toString() } as never,
-        after: { limitCents: limitCents.toString() } as never,
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'credit.setLimit', crusherId, limitCents: limitCents.toString(), actorId },
+      async ({ store }) => {
+        await this.ensureAccount(crusherId);
+        const acc = await this.prisma.$transaction(async (tx) => {
+          const before = await tx.creditAccount.findUnique({
+            where: { crusherId },
+          });
+          const next = await tx.creditAccount.update({
+            where: { crusherId },
+            data: { limitCents },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'OWNER',
+              entityType: 'CreditAccount',
+              entityId: crusherId,
+              action: 'credit.limit-changed',
+              before: { limitCents: before?.limitCents.toString() } as never,
+              after: { limitCents: limitCents.toString() } as never,
+            },
+          });
+          const res = this.view(next);
+          await store(tx, res);
+          return res;
+        });
+        return acc;
       },
-    });
-    return this.view(acc);
+    );
   }
 
   /** POST /credit/:crusherId/freeze — CRD-2 manual freeze. */
@@ -195,37 +211,48 @@ export class CreditService implements CreditPort {
     crusherId: string,
     actorId: string,
     reason: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    await this.ensureAccount(crusherId);
-    const before = await this.prisma.creditAccount.findUnique({
-      where: { crusherId },
-    });
-    const acc = await this.prisma.creditAccount.update({
-      where: { crusherId },
-      data: {
-        status: 'FROZEN',
-        overdueSince: before?.overdueSince ?? new Date(),
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'credit.freeze', crusherId, actorId, reason },
+      async ({ store }) => {
+        await this.ensureAccount(crusherId);
+        return this.prisma.$transaction(async (tx) => {
+          const before = await tx.creditAccount.findUnique({
+            where: { crusherId },
+          });
+          const updated = await tx.creditAccount.update({
+            where: { crusherId },
+            data: {
+              status: 'FROZEN',
+              overdueSince: before?.overdueSince ?? new Date(),
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'FINANCE_MANAGER',
+              entityType: 'CreditAccount',
+              entityId: crusherId,
+              action: 'credit.frozen',
+              before: { status: before?.status } as never,
+              after: { status: 'FROZEN', reason } as never,
+              reason,
+            },
+          });
+          await tx.outboxEvent.create({
+            data: {
+              eventType: EVENTS.creditExceeded,
+              payload: { crusherId, reason } as never,
+            },
+          });
+          const res = this.view(updated);
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'FINANCE_MANAGER',
-        entityType: 'CreditAccount',
-        entityId: crusherId,
-        action: 'credit.frozen',
-        before: { status: before?.status } as never,
-        after: { status: 'FROZEN', reason } as never,
-        reason,
-      },
-    });
-    await this.prisma.outboxEvent.create({
-      data: {
-        eventType: EVENTS.creditExceeded,
-        payload: { crusherId, reason } as never,
-      },
-    });
-    return this.view(acc);
+    );
   }
 
   private view(a: {

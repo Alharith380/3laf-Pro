@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Post,
   Query,
   UseGuards,
@@ -60,8 +61,9 @@ export class SettingsController {
       validTo?: string | null;
     },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    await this.settings.upsertPolicy(body, user.id);
+    await this.settings.upsertPolicy(body, user.id, idempotencyKey);
     return this.settings.listPolicies(body.key);
   }
 }

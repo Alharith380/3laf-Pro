@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Post,
   Query,
@@ -60,14 +61,22 @@ export class SettlementsController {
 
   @Post('settlements/:id/execute')
   @Roles('FINANCE_MANAGER')
-  execute(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.settlements.execute(id, user.id);
+  execute(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.settlements.execute(id, user.id, undefined, idempotencyKey);
   }
 
   @Post('settlements/:id/approve')
   @Roles('OWNER')
-  approve(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.settlements.approve(id, user.id);
+  approve(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.settlements.approve(id, user.id, idempotencyKey);
   }
 
   @Get('settlements/:id/statements')
@@ -82,7 +91,8 @@ export class SettlementsController {
     @CurrentUser() user: AuthUser,
     @Body(new ValidationPipe(payoutSchema))
     body: { account: string; password: string },
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.settlements.changePayoutAccount(user.id, body);
+    return this.settlements.changePayoutAccount(user.id, body, idempotencyKey);
   }
 }

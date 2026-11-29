@@ -1,5 +1,4 @@
-import { Injectable } from '@nestjs/common';
-import Stripe from 'stripe';
+import { Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { PrismaUnitOfWork, asPrisma } from '../../database/unit-of-work';
 import { DomainError } from '../../shared/domain/domain-error';
@@ -11,6 +10,11 @@ import { PricesService } from '../prices';
 import { GuaranteesService } from '../guarantees';
 import { LedgerService } from '../ledger';
 import { OutboxWriterImpl } from '../outbox';
+import {
+  PAYMENT_GATEWAY,
+  PaymentGateway,
+  PaymentWebhookEvent,
+} from './payment-gateway.port';
 
 export interface Caller {
   id: string;
@@ -61,8 +65,6 @@ type LockedSession = {
  */
 @Injectable()
 export class CheckoutService {
-  private stripeClient: Stripe | null = null;
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly unitOfWork: PrismaUnitOfWork,
@@ -72,6 +74,7 @@ export class CheckoutService {
     private readonly ledger: LedgerService,
     private readonly pseudonym: PseudonymService,
     private readonly outbox: OutboxWriterImpl,
+    @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
   ) {}
 
   /**
@@ -180,31 +183,23 @@ export class CheckoutService {
       return this.view(row, await this.urlOf(row.stripeSessionId));
     }
 
-    const gateway = this.gateway();
     const shipment = await this.shipments.requireById(row.shipmentId);
-    const session = await gateway.checkout.sessions.create({
-      mode: 'payment',
-      client_reference_id: row.id,
-      metadata: { checkoutSessionId: row.id, shipmentId: row.shipmentId, userId: row.userId },
-      success_url: config.stripeSuccessUrl,
-      cancel_url: config.stripeCancelUrl,
-      line_items: [
-        {
-          quantity: 1,
-          price_data: {
-            currency: row.currency,
-            unit_amount: this.unitAmount(row.amountCents),
-            product_data: { name: `شحنة ${row.shipmentId}` },
-          },
-        },
-      ],
+    const session = await this.gateway.createCheckout({
+      internalSessionId: row.id,
+      shipmentId: row.shipmentId,
+      userId: row.userId,
+      amountCents: row.amountCents,
+      currency: row.currency,
+      successUrl: config.stripeSuccessUrl,
+      cancelUrl: config.stripeCancelUrl,
+      idempotencyKey: `checkout_session_${row.id}`,
     });
 
     const updated = await this.prisma.checkoutSession.update({
       where: { id: row.id },
       data: {
-        stripeSessionId: session.id,
-        expiresAt: session.expires_at ? new Date(session.expires_at * 1000) : null,
+        stripeSessionId: session.providerSessionId,
+        expiresAt: session.expiresAt ?? null,
       },
     });
     void shipment;
@@ -212,61 +207,53 @@ export class CheckoutService {
   }
 
   /**
-   * POST /payments/checkout/webhook — signature is always verified; a bad or
-   * missing secret fails closed rather than trusting the payload.
+   * POST /payments/checkout/webhook — signature is always verified by the
+   * configured payment gateway; a bad or missing signature fails closed.
    */
   async handleWebhook(
     rawBody: Buffer | undefined,
     signature: string | undefined,
   ): Promise<Record<string, unknown>> {
-    if (!config.stripeWebhookSecret) {
-      throw new DomainError('PAYMENT_GATEWAY_UNAVAILABLE', 'بوابة الدفع غير مهيأة');
-    }
-    if (!rawBody || !signature) {
-      throw new DomainError('VALIDATION_ERROR', 'توقيع Stripe مفقود');
-    }
+    const event = await this.gateway.constructWebhookEvent(rawBody, signature);
 
-    let event: Stripe.Event;
-    try {
-      event = Stripe.webhooks.constructEvent(rawBody, signature, config.stripeWebhookSecret);
-    } catch {
-      throw new DomainError('UNAUTHORIZED', 'توقيع Stripe غير صالح');
+    if (event.type === 'checkout.completed') {
+      return this.onCompleted(event);
     }
-
-    if (event.type === 'checkout.session.completed') {
-      return this.onCompleted(event.data.object as Stripe.Checkout.Session);
+    if (event.type === 'checkout.failed') {
+      return this.onFailed(event.providerSessionId, event.reason);
     }
-    if (event.type === 'checkout.session.async_payment_failed') {
-      return this.onFailed(event.data.object as Stripe.Checkout.Session, 'فشلت عملية الدفع');
+    if (event.type === 'checkout.expired') {
+      return this.onExpired(event.providerSessionId);
     }
-    if (event.type === 'checkout.session.expired') {
-      return this.onExpired(event.data.object as Stripe.Checkout.Session);
-    }
-    // Anything else is acknowledged so Stripe stops retrying it.
-    return { received: true, handled: false, type: event.type };
+    return {
+      received: true,
+      handled: false,
+      type: event.rawType,
+    };
   }
 
   /** Success path: books the shipment and issues the invoice, once. */
-  private async onCompleted(stripeSession: Stripe.Checkout.Session): Promise<Record<string, unknown>> {
-    const row = await this.requireByStripeId(stripeSession.id);
+  private async onCompleted(
+    event: Extract<PaymentWebhookEvent, { type: 'checkout.completed' }>,
+  ): Promise<Record<string, unknown>> {
+    const row = await this.requireByStripeId(event.providerSessionId);
 
-    if (
-      stripeSession.amount_total != null &&
-      BigInt(stripeSession.amount_total) !== row.amountCents
-    ) {
+    if (event.amountTotal != null && event.amountTotal !== row.amountCents) {
       // Never book at a price we did not quote.
-      return this.onFailed(stripeSession, 'المبلغ المدفوع لا يطابق المبلغ المعروض');
+      return this.onFailed(event.providerSessionId, 'المبلغ المدفوع لا يطابق المبلغ المعروض');
     }
 
-    const result = await this.unitOfWork.run((tx) => this.finalize(tx, row.id, stripeSession));
+    const result = await this.unitOfWork.run((tx) =>
+      this.finalize(tx, row.id, event.providerSessionId, event.paymentIntentId ?? null),
+    );
     return { received: true, handled: true, ...result };
   }
 
   private async onFailed(
-    stripeSession: Stripe.Checkout.Session,
+    providerSessionId: string,
     reason: string,
   ): Promise<Record<string, unknown>> {
-    const row = await this.requireByStripeId(stripeSession.id);
+    const row = await this.requireByStripeId(providerSessionId);
     const updated = await this.prisma.checkoutSession.updateMany({
       where: { id: row.id, status: 'PENDING' },
       data: { status: 'FAILED', failureReason: reason },
@@ -274,8 +261,8 @@ export class CheckoutService {
     return { received: true, handled: updated.count > 0, id: row.id, status: 'FAILED' };
   }
 
-  private async onExpired(stripeSession: Stripe.Checkout.Session): Promise<Record<string, unknown>> {
-    const row = await this.requireByStripeId(stripeSession.id);
+  private async onExpired(providerSessionId: string): Promise<Record<string, unknown>> {
+    const row = await this.requireByStripeId(providerSessionId);
     const updated = await this.prisma.checkoutSession.updateMany({
       where: { id: row.id, status: 'PENDING' },
       data: { status: 'EXPIRED', failureReason: 'انتهت مهلة الدفع' },
@@ -290,7 +277,8 @@ export class CheckoutService {
   private async finalize(
     tx: Tx,
     sessionId: string,
-    stripeSession: Stripe.Checkout.Session,
+    providerSessionId: string,
+    paymentIntentId: string | null,
   ): Promise<Record<string, unknown>> {
     const db = asPrisma(tx);
 
@@ -347,10 +335,9 @@ export class CheckoutService {
       data: { status: 'BOOKED' },
     });
 
-    // Stripe is the authority on the reference; the session id is the fallback
-    // for payments completed without a PaymentIntent (e.g. some local methods).
-    const reference =
-      (stripeSession.payment_intent as string | null) ?? stripeSession.id ?? session.stripeSessionId!;
+    // The payment gateway is the authority on the reference; the provider session id
+    // is the fallback for payments completed without a payment intent.
+    const reference = paymentIntentId ?? providerSessionId ?? session.stripeSessionId!;
 
     const now = new Date();
     const payment = await db.payment.create({
@@ -365,7 +352,7 @@ export class CheckoutService {
         confirmedAt: now,
         suspense: false,
         createdBy: session.userId,
-        note: `Stripe ${stripeSession.id}`,
+        note: `بوابة دفع ${this.gateway.provider} ${providerSessionId}`,
       },
     });
     await db.paymentResult.create({
@@ -373,7 +360,7 @@ export class CheckoutService {
         paymentId: payment.id,
         reference,
         status: 'CONFIRMED',
-        resultRef: stripeSession.id,
+        resultRef: providerSessionId,
       },
     });
 
@@ -421,8 +408,7 @@ export class CheckoutService {
         dealId: deal.id,
         paymentId: payment.id,
         invoiceId: invoice.id,
-        paymentIntentId:
-          (stripeSession.payment_intent as string | null) ?? session.stripeSessionId,
+        paymentIntentId: paymentIntentId ?? session.stripeSessionId,
       },
     });
 
@@ -535,31 +521,14 @@ export class CheckoutService {
     }
   }
 
-  private gateway(): Stripe {
-    if (!config.stripeSecretKey) {
-      throw new DomainError('PAYMENT_GATEWAY_UNAVAILABLE', 'بوابة الدفع غير مهيأة');
-    }
-    if (!this.stripeClient) {
-      this.stripeClient = new Stripe(config.stripeSecretKey);
-    }
-    return this.stripeClient;
-  }
-
-  private async urlOf(stripeSessionId: string | null): Promise<string | undefined> {
-    if (!stripeSessionId) return undefined;
+  private async urlOf(providerSessionId: string | null): Promise<string | undefined> {
+    if (!providerSessionId) return undefined;
     try {
-      const session = await this.gateway().checkout.sessions.retrieve(stripeSessionId);
+      const session = await this.gateway.retrieveCheckout(providerSessionId);
       return session.url ?? undefined;
     } catch {
       return undefined;
     }
-  }
-
-  private unitAmount(amountCents: bigint): number {
-    if (amountCents > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw new DomainError('AMOUNT_TOO_LARGE', 'قيمة الدفع تتجاوز الحد المسموح');
-    }
-    return Number(amountCents);
   }
 
   private view(row: {

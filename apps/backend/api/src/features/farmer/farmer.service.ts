@@ -4,6 +4,7 @@ import { DomainError } from '../../shared/domain/domain-error';
 import { EVENTS } from '../../shared/domain/constants';
 import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-query';
 import { skipOf, pageOf } from '../../shared/application/pagination';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 /**
  * Farmers (B2 · Sprint 3 tickets 3.1/3.4, Sprint 7 ticket 7.4).
@@ -12,7 +13,10 @@ import { skipOf, pageOf } from '../../shared/application/pagination';
  */
 @Injectable()
 export class FarmerService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   async list(query: {
     page?: number;
@@ -38,43 +42,71 @@ export class FarmerService {
   async create(
     input: { userId: string; collectorId: string },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const farmerUser = await this.prisma.user.findUnique({
-      where: { id: input.userId },
-    });
-    if (!farmerUser) throw new DomainError('NOT_FOUND', 'المستخدم غير موجود');
-    if (farmerUser.role !== 'FARMER') {
-      throw new DomainError('VALIDATION_ERROR', 'المستخدم ليس فلاحاً');
-    }
-    const collector = await this.prisma.user.findFirst({
-      where: {
-        id: input.collectorId,
-        role: { in: ['MILK_COLLECTOR'] },
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'farmers.create', ...input, actorId },
+      async ({ store }) => {
+        const farmerUser = await this.prisma.user.findUnique({
+          where: { id: input.userId },
+        });
+        if (!farmerUser) throw new DomainError('NOT_FOUND', 'المستخدم غير موجود');
+        if (farmerUser.role !== 'FARMER') {
+          throw new DomainError('VALIDATION_ERROR', 'المستخدم ليس فلاحاً');
+        }
+        const collector = await this.prisma.user.findFirst({
+          where: {
+            id: input.collectorId,
+            role: { in: ['MILK_COLLECTOR'] },
+          },
+        });
+        if (!collector) {
+          throw new DomainError('NOT_FOUND', 'الحالب غير موجود');
+        }
+        const existing = await this.prisma.farmer.findUnique({
+          where: { userId: input.userId },
+        });
+        if (existing) {
+          throw new DomainError('DUPLICATE_ENTRY', 'الفلاح مربوط مسبقاً');
+        }
+        try {
+          const farmer = await this.prisma.$transaction(async (tx) => {
+            const created = await tx.farmer.create({
+              data: { userId: input.userId, collectorId: input.collectorId },
+            });
+            await tx.auditEntry.create({
+              data: {
+                actorId,
+                actorRole: 'OFFICE_MANAGER',
+                entityType: 'Farmer',
+                entityId: created.id,
+                action: 'farmer.linked',
+                after: { collectorId: input.collectorId } as never,
+              },
+            });
+            return created;
+          });
+          const res = await this.account(farmer.id);
+          await this.prisma.$transaction(async (tx) => {
+            await store(tx, res);
+          });
+          return res;
+        } catch (e) {
+          if (e instanceof DomainError && e.code === 'DUPLICATE_ENTRY') {
+            const dup = await this.prisma.farmer.findUnique({ where: { userId: input.userId } });
+            if (dup) {
+              const res = await this.account(dup.id);
+              await this.prisma.$transaction(async (tx) => {
+                await store(tx, res);
+              });
+              return res;
+            }
+          }
+          throw e;
+        }
       },
-    });
-    if (!collector) {
-      throw new DomainError('NOT_FOUND', 'الحالب غير موجود');
-    }
-    const existing = await this.prisma.farmer.findUnique({
-      where: { userId: input.userId },
-    });
-    if (existing) {
-      throw new DomainError('DUPLICATE_ENTRY', 'الفلاح مربوط مسبقاً');
-    }
-    const farmer = await this.prisma.farmer.create({
-      data: { userId: input.userId, collectorId: input.collectorId },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'OFFICE_MANAGER',
-        entityType: 'Farmer',
-        entityId: farmer.id,
-        action: 'farmer.linked',
-        after: { collectorId: input.collectorId } as never,
-      },
-    });
-    return this.account(farmer.id);
+    );
   }
 
   /**
@@ -114,24 +146,26 @@ export class FarmerService {
     if (balanceCents < 0n) {
       // Emit only on the transition into negative (dedupe: one open event
       // per farmer is enough — the notification handler ignores repeats).
-      const existing = await this.prisma.outboxEvent.findFirst({
-        where: {
-          eventType: EVENTS.farmerBalanceNegative,
-          publishedAt: null,
-          payload: { equals: { farmerId: farmer.id } },
-        },
-      });
-      if (!existing) {
-        await this.prisma.outboxEvent.create({
-          data: {
+      await this.prisma.$transaction(async (tx) => {
+        const existing = await tx.outboxEvent.findFirst({
+          where: {
             eventType: EVENTS.farmerBalanceNegative,
-            payload: {
-              farmerId: farmer.id,
-              balanceCents: balanceCents.toString(),
-            } as never,
+            publishedAt: null,
+            payload: { equals: { farmerId: farmer.id } },
           },
         });
-      }
+        if (!existing) {
+          await tx.outboxEvent.create({
+            data: {
+              eventType: EVENTS.farmerBalanceNegative,
+              payload: {
+                farmerId: farmer.id,
+                balanceCents: balanceCents.toString(),
+              } as never,
+            },
+          });
+        }
+      });
     }
 
     return {
@@ -169,23 +203,34 @@ export class FarmerService {
   async feedRequest(
     farmerId: string,
     input: { materialId: string; gradeId: string; weightKg: number },
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (input.weightKg <= 0) {
-      throw new DomainError('VALIDATION_ERROR', 'الوزن يجب أن يكون موجباً');
-    }
-    const farmer = await this.prisma.farmer.findUnique({
-      where: { id: farmerId },
-    });
-    if (!farmer) throw new DomainError('NOT_FOUND', 'الفلاح غير موجود');
-    const request = await this.prisma.feedRequest.create({
-      data: {
-        farmerId,
-        materialId: input.materialId,
-        gradeId: input.gradeId,
-        weightKg: BigInt(input.weightKg),
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'farmers.feedRequest', farmerId, ...input },
+      async ({ store }) => {
+        if (input.weightKg <= 0) {
+          throw new DomainError('VALIDATION_ERROR', 'الوزن يجب أن يكون موجباً');
+        }
+        const farmer = await this.prisma.farmer.findUnique({
+          where: { id: farmerId },
+        });
+        if (!farmer) throw new DomainError('NOT_FOUND', 'الفلاح غير موجود');
+        return this.prisma.$transaction(async (tx) => {
+          const request = await tx.feedRequest.create({
+            data: {
+              farmerId,
+              materialId: input.materialId,
+              gradeId: input.gradeId,
+              weightKg: BigInt(input.weightKg),
+            },
+          });
+          const res = request as unknown as Record<string, unknown>;
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-    return request as unknown as Record<string, unknown>;
+    );
   }
 
   /**

@@ -14,6 +14,7 @@ import { LedgerService } from '../ledger';
 import { MediaService } from '../media';
 import { OutboxWriterImpl } from '../outbox';
 import { SettingsService } from '../settings';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 import {
   assertDisputeTransition,
   DisputeDecision,
@@ -65,6 +66,7 @@ export class DisputesService {
     private readonly media: MediaService,
     private readonly ledger: LedgerService,
     private readonly outbox: OutboxWriterImpl,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /** GET /disputes */
@@ -109,48 +111,59 @@ export class DisputesService {
   }
 
   /** POST /disputes — manual opening within the 24-hour window (DSP-1/2). */
-  async open(input: OpenInput, caller: Caller): Promise<Record<string, unknown>> {
-    if (!input.description?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'وصف النزاع مطلوب', [
-        { path: 'description' },
-      ]);
-    }
-    const evidence = await this.media.requireOwned(input.evidenceIds ?? [], caller.id);
-    if (evidence.length === 0) {
-      throw new DomainError('EVIDENCE_REQUIRED', 'النزاع يحتاج صوراً أو وزناً كدليل');
-    }
-    const deal = await this.prisma.deal.findUnique({ where: { id: input.dealId } });
-    if (!deal) throw new DomainError('NOT_FOUND', 'الصفقة غير موجودة');
-    this.requireDealParty(deal, caller);
-    const delivery = await this.prisma.delivery.findUnique({ where: { dealId: input.dealId } });
-    const windowStart = delivery?.arrivedAt ?? deal.createdAt;
-    const hours = await this.settings.getNumber('disputeWindowHours', deal.createdAt);
-    if (windowStart.getTime() + hours * 3_600_000 < Date.now()) {
-      throw new DomainError('DISPUTE_WINDOW_CLOSED', 'انقضت مهلة فتح النزاع');
-    }
-    const existing = await this.prisma.dispute.findFirst({
-      where: { dealId: input.dealId, status: { in: ['OPEN', 'UNDER_REVIEW'] } },
-      select: { id: true },
-    });
-    if (existing) {
-      throw new DomainError('INVALID_TRANSITION', 'يوجد نزاع مفتوح لهذه الصفقة');
-    }
+  async open(
+    input: OpenInput,
+    caller: Caller,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'disputes.open', ...input, actorId: caller.id },
+      async ({ store }) => {
+        if (!input.description?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'وصف النزاع مطلوب', [
+            { path: 'description' },
+          ]);
+        }
+        const evidence = await this.media.requireOwned(input.evidenceIds ?? [], caller.id);
+        if (evidence.length === 0) {
+          throw new DomainError('EVIDENCE_REQUIRED', 'النزاع يحتاج صوراً أو وزناً كدليل');
+        }
+        const deal = await this.prisma.deal.findUnique({ where: { id: input.dealId } });
+        if (!deal) throw new DomainError('NOT_FOUND', 'الصفقة غير موجودة');
+        this.requireDealParty(deal, caller);
+        const delivery = await this.prisma.delivery.findUnique({ where: { dealId: input.dealId } });
+        const windowStart = delivery?.arrivedAt ?? deal.createdAt;
+        const hours = await this.settings.getNumber('disputeWindowHours', deal.createdAt);
+        if (windowStart.getTime() + hours * 3_600_000 < Date.now()) {
+          throw new DomainError('DISPUTE_WINDOW_CLOSED', 'انقضت مهلة فتح النزاع');
+        }
+        const existing = await this.prisma.dispute.findFirst({
+          where: { dealId: input.dealId, status: { in: ['OPEN', 'UNDER_REVIEW'] } },
+          select: { id: true },
+        });
+        if (existing) {
+          throw new DomainError('INVALID_TRANSITION', 'يوجد نزاع مفتوح لهذه الصفقة');
+        }
 
-    const heldCents = await this.contestedAmount(input.dealId, deal.createdAt);
-    return this.openInTx(
-      {
-        dealId: input.dealId,
-        shipmentId: deal.shipmentId,
-        openedBy: caller.id,
-        description: input.description.trim(),
-        evidenceIds: evidence,
-        buyerId: deal.buyerId,
-        sellerId: deal.sellerId,
-        heldCents,
-        hours,
-        automatic: false,
+        const heldCents = await this.contestedAmount(input.dealId, deal.createdAt);
+        return this.openInTx(
+          {
+            dealId: input.dealId,
+            shipmentId: deal.shipmentId,
+            openedBy: caller.id,
+            description: input.description.trim(),
+            evidenceIds: evidence,
+            buyerId: deal.buyerId,
+            sellerId: deal.sellerId,
+            heldCents,
+            hours,
+            automatic: false,
+          },
+          caller.id,
+          (db, res) => store(db, res),
+        );
       },
-      caller.id,
     );
   }
 
@@ -194,22 +207,34 @@ export class DisputesService {
     id: string,
     evidenceIds: string[],
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const row = await this.requireById(id);
-    await this.requireParty(row, caller);
-    if (['RESOLVED', 'REJECTED'].includes(row.status)) {
-      throw new DomainError('INVALID_TRANSITION', 'انتهى النزاع');
-    }
-    const owned = await this.media.requireOwned(evidenceIds, caller.id);
-    if (owned.length === 0) {
-      throw new DomainError('EVIDENCE_REQUIRED', 'يلزم دليل واحد على الأقل');
-    }
-    const current = (row.evidenceIds as string[] | null) ?? [];
-    const updated = await this.prisma.dispute.update({
-      where: { id },
-      data: { evidenceIds: [...new Set([...current, ...owned])] as never },
-    });
-    return this.view(updated);
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'disputes.addEvidence', id, evidenceIds, actorId: caller.id },
+      async ({ store }) => {
+        const row = await this.requireById(id);
+        await this.requireParty(row, caller);
+        if (['RESOLVED', 'REJECTED'].includes(row.status)) {
+          throw new DomainError('INVALID_TRANSITION', 'انتهى النزاع');
+        }
+        const owned = await this.media.requireOwned(evidenceIds, caller.id);
+        if (owned.length === 0) {
+          throw new DomainError('EVIDENCE_REQUIRED', 'يلزم دليل واحد على الأقل');
+        }
+        const current = (row.evidenceIds as string[] | null) ?? [];
+        const res = await this.prisma.$transaction(async (tx) => {
+          const updated = await tx.dispute.update({
+            where: { id },
+            data: { evidenceIds: [...new Set([...current, ...owned])] as never },
+          });
+          const view = this.view(updated);
+          await store(tx, view);
+          return view;
+        });
+        return res;
+      },
+    );
   }
 
   /** POST /disputes/:id/review — decision + append-only correction entry. */
@@ -221,129 +246,137 @@ export class DisputesService {
       note?: string;
     },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const row = await this.requireById(id);
-    const decision = input.decision;
-    if (!['ACCEPT', 'DEDUCT', 'RETURN', 'REJECT'].includes(decision)) {
-      throw new DomainError('VALIDATION_ERROR', 'قرار النزاع غير صالح', [
-        { path: 'decision' },
-      ]);
-    }
-    const deductCents = BigInt(input.deductCents ?? 0);
-    if (deductCents < 0n) {
-      throw new DomainError('VALIDATION_ERROR', 'قيمة الخصم لا يمكن أن تكون سالبة');
-    }
-    if (deductCents > row.heldCents) {
-      throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'الخصم يتجاوز المبلغ المحجوز');
-    }
-    if (!row.holdEntryId && ['ACCEPT', 'DEDUCT'].includes(decision)) {
-      throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'لا يوجد مبلغ محجوز لهذا النزاع');
-    }
-    if (decision === 'DEDUCT' && deductCents === 0n) {
-      throw new DomainError('VALIDATION_ERROR', 'قيمة الخصم مطلوبة عند قرار DEDUCT');
-    }
-    const next: DisputeStatus = decision === 'REJECT' ? 'REJECTED' : 'RESOLVED';
-    assertDisputeTransition(row.status, next, 'البت في');
-
-    const deal = await this.prisma.deal.findUnique({ where: { id: row.dealId } });
-    if (!deal) throw new DomainError('NOT_FOUND', 'الصفقة غير موجودة');
-
-    const updatedRow = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const current = await db.dispute.findUnique({ where: { id } });
-      if (!current) throw new DomainError('NOT_FOUND', 'النزاع غير موجود');
-      assertDisputeTransition(current.status, next, 'البت في');
-
-      let correctionEntryId = current.correctionEntryId;
-      const actualDeduct = decision === 'ACCEPT'
-        ? current.heldCents
-        : ['DEDUCT'].includes(decision)
-          ? deductCents
-          : 0n;
-      if (current.holdEntryId && current.heldCents > 0n) {
-        if (actualDeduct > 0n) {
-          const deduction = await this.ledger.postEntry(tx, {
-            reference: `DISPUTE-${id}-DEDUCT`,
-            debit: 'DISPUTE_HOLD',
-            credit: 'CASH_BANK',
-            amountCents: actualDeduct,
-            createdBy: caller.id,
-            idempotencyKey: `dispute-deduct-${id}`,
-            note: input.note,
-          });
-          correctionEntryId = deduction.entryId;
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'disputes.review', id, ...input, actorId: caller.id },
+      async ({ store }) => {
+        const row = await this.requireById(id);
+        const decision = input.decision;
+        if (!['ACCEPT', 'DEDUCT', 'RETURN', 'REJECT'].includes(decision)) {
+          throw new DomainError('VALIDATION_ERROR', 'قرار النزاع غير صالح', [
+            { path: 'decision' },
+          ]);
         }
-        const released = current.heldCents - actualDeduct;
-        if (released > 0n) {
-          const release = await this.ledger.postEntry(tx, {
-            reference: `DISPUTE-${id}-RELEASE`,
-            debit: 'DISPUTE_HOLD',
-            credit: 'TRADER_PAYABLE',
-            amountCents: released,
-            createdBy: caller.id,
-            idempotencyKey: `dispute-release-${id}`,
-            note: input.note,
-            creditPartyId: deal.sellerId,
-          });
-          if (!correctionEntryId) correctionEntryId = release.entryId;
+        const deductCents = BigInt(input.deductCents ?? 0);
+        if (deductCents < 0n) {
+          throw new DomainError('VALIDATION_ERROR', 'قيمة الخصم لا يمكن أن تكون سالبة');
         }
-      }
+        if (deductCents > row.heldCents) {
+          throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'الخصم يتجاوز المبلغ المحجوز');
+        }
+        if (!row.holdEntryId && ['ACCEPT', 'DEDUCT'].includes(decision)) {
+          throw new DomainError('AMOUNT_HELD_FOR_DISPUTE', 'لا يوجد مبلغ محجوز لهذا النزاع');
+        }
+        if (decision === 'DEDUCT' && deductCents === 0n) {
+          throw new DomainError('VALIDATION_ERROR', 'قيمة الخصم مطلوبة عند قرار DEDUCT');
+        }
+        const next: DisputeStatus = decision === 'REJECT' ? 'REJECTED' : 'RESOLVED';
+        assertDisputeTransition(row.status, next, 'البت في');
 
-      const updated = await db.dispute.update({
-        where: { id },
-        data: {
-          status: next,
-          decision,
-          deductedCents: actualDeduct,
-          correctionEntryId,
-          reviewedBy: caller.id,
-          reviewNote: input.note ?? null,
-          resolutionNote: input.note ?? null,
-          resolvedAt: new Date(),
-        },
-      });
-      // The disputed part is settled by the correction entries above; the
-      // remaining payable is confirmed by the normal timer/flow (DLV-4/DSP-5).
-      await db.deal.update({ where: { id: row.dealId }, data: { status: 'IN_TRANSIT' } });
-      await db.shipment.update({
-        where: { id: deal.shipmentId },
-        data: { status: 'IN_TRANSIT' },
-      });
-      await db.delivery.updateMany({
-        where: { dealId: row.dealId, confirmedAt: null },
-        data: { autoConfirmAt: new Date() },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Dispute',
-          entityId: id,
-          action: 'dispute.reviewed',
-          before: { status: current.status } as never,
-          after: {
-            status: next,
-            decision,
-            deductedCents: actualDeduct.toString(),
-            note: input.note ?? null,
-          } as never,
-          reason: input.note ?? null,
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.disputeResolved,
-        payload: {
-          disputeId: id,
-          dealId: row.dealId,
-          buyerId: deal.buyerId,
-          sellerId: deal.sellerId,
-          decision,
-          deductedCents: actualDeduct.toString(),
-        },
-      });
-      return updated;
-    });
-    return this.view(updatedRow);
+        const deal = await this.prisma.deal.findUnique({ where: { id: row.dealId } });
+        if (!deal) throw new DomainError('NOT_FOUND', 'الصفقة غير موجودة');
+
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const current = await db.dispute.findUnique({ where: { id } });
+          if (!current) throw new DomainError('NOT_FOUND', 'النزاع غير موجود');
+          assertDisputeTransition(current.status, next, 'البت في');
+
+          let correctionEntryId = current.correctionEntryId;
+          const actualDeduct = decision === 'ACCEPT'
+            ? current.heldCents
+            : ['DEDUCT'].includes(decision)
+              ? deductCents
+              : 0n;
+          if (current.holdEntryId && current.heldCents > 0n) {
+            if (actualDeduct > 0n) {
+              const deduction = await this.ledger.postEntry(tx, {
+                reference: `DISPUTE-${id}-DEDUCT`,
+                debit: 'DISPUTE_HOLD',
+                credit: 'CASH_BANK',
+                amountCents: actualDeduct,
+                createdBy: caller.id,
+                idempotencyKey: `dispute-deduct-${id}`,
+                note: input.note,
+              });
+              correctionEntryId = deduction.entryId;
+            }
+            const released = current.heldCents - actualDeduct;
+            if (released > 0n) {
+              const release = await this.ledger.postEntry(tx, {
+                reference: `DISPUTE-${id}-RELEASE`,
+                debit: 'DISPUTE_HOLD',
+                credit: 'TRADER_PAYABLE',
+                amountCents: released,
+                createdBy: caller.id,
+                idempotencyKey: `dispute-release-${id}`,
+                note: input.note,
+                creditPartyId: deal.sellerId,
+              });
+              if (!correctionEntryId) correctionEntryId = release.entryId;
+            }
+          }
+
+          const updated = await db.dispute.update({
+            where: { id },
+            data: {
+              status: next,
+              decision,
+              deductedCents: actualDeduct,
+              correctionEntryId,
+              reviewedBy: caller.id,
+              reviewNote: input.note ?? null,
+              resolutionNote: input.note ?? null,
+              resolvedAt: new Date(),
+            },
+          });
+          // The disputed part is settled by the correction entries above; the
+          // remaining payable is confirmed by the normal timer/flow (DLV-4/DSP-5).
+          await db.deal.update({ where: { id: row.dealId }, data: { status: 'IN_TRANSIT' } });
+          await db.shipment.update({
+            where: { id: deal.shipmentId },
+            data: { status: 'IN_TRANSIT' },
+          });
+          await db.delivery.updateMany({
+            where: { dealId: row.dealId, confirmedAt: null },
+            data: { autoConfirmAt: new Date() },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Dispute',
+              entityId: id,
+              action: 'dispute.reviewed',
+              before: { status: current.status } as never,
+              after: {
+                status: next,
+                decision,
+                deductedCents: actualDeduct.toString(),
+                note: input.note ?? null,
+              } as never,
+              reason: input.note ?? null,
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.disputeResolved,
+            payload: {
+              disputeId: id,
+              dealId: row.dealId,
+              buyerId: deal.buyerId,
+              sellerId: deal.sellerId,
+              decision,
+              deductedCents: actualDeduct.toString(),
+            },
+          });
+          const view = this.view(updated);
+          await store(db, view);
+          return view;
+        });
+      },
+    );
   }
 
   /** POST /disputes/:id/reopen-window — DSP-6, audited exception. */
@@ -351,77 +384,85 @@ export class DisputesService {
     id: string,
     input: { reason: string; ownerApproved?: boolean },
     caller: Caller,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const allowed =
-      caller.role === 'OWNER' ||
-      (caller.role === 'OFFICE_MANAGER' && input.ownerApproved === true);
-    if (!allowed) {
-      throw new DomainError(
-        'DISPUTE_REOPEN_NOT_ALLOWED',
-        'إعادة فتح المهلة تحتاج موافقة المالك',
-      );
-    }
-    if (!input.reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب إعادة الفتح مطلوب', [
-        { path: 'reason' },
-      ]);
-    }
-    const before = await this.requireById(id);
-    if (['RESOLVED', 'REJECTED'].includes(before.status)) {
-      throw new DomainError('INVALID_TRANSITION', 'لا يُعاد فتح نزاع انتهى');
-    }
-    if (before.windowClosesAt.getTime() > Date.now()) {
-      throw new DomainError('INVALID_TRANSITION', 'مهلة النزاع لم تنقضِ بعد');
-    }
-    const hours = await this.settings.getNumber('disputeWindowHours', before.createdAt);
-    const now = new Date();
-    const closesAt = new Date(now.getTime() + hours * 3_600_000);
-    const updated = await this.unitOfWork.run(async (tx) => {
-      const db = asPrisma(tx);
-      const row = await db.dispute.update({
-        where: { id },
-        data: {
-          status: 'UNDER_REVIEW',
-          windowReopenedAt: now,
-          windowClosesAt: closesAt,
-        },
-      });
-      await db.auditEntry.create({
-        data: {
-          actorId: caller.id,
-          actorRole: caller.role,
-          entityType: 'Dispute',
-          entityId: id,
-          action: 'dispute.window-reopened',
-          before: {
-            status: before.status,
-            windowClosesAt: before.windowClosesAt.toISOString(),
-          } as never,
-          after: {
-            status: 'UNDER_REVIEW',
-            windowClosesAt: closesAt.toISOString(),
-            ownerApproved: input.ownerApproved ?? caller.role === 'OWNER',
-          } as never,
-          reason: input.reason.trim(),
-        },
-      });
-      await this.outbox.append(tx, {
-        type: EVENTS.disputeWindowReopened,
-        payload: {
-          disputeId: id,
-          dealId: before.dealId,
-          reason: input.reason.trim(),
-          actorId: caller.id,
-        },
-      });
-      return row;
-    });
-    return {
-      id: updated.id,
-      status: updated.status,
-      windowReopenedAt: updated.windowReopenedAt,
-      windowClosesAt: updated.windowClosesAt,
-    };
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'disputes.reopenWindow', id, ...input, actorId: caller.id },
+      async ({ store }) => {
+        const allowed =
+          caller.role === 'OWNER' ||
+          (caller.role === 'OFFICE_MANAGER' && input.ownerApproved === true);
+        if (!allowed) {
+          throw new DomainError(
+            'DISPUTE_REOPEN_NOT_ALLOWED',
+            'إعادة فتح المهلة تحتاج موافقة المالك',
+          );
+        }
+        if (!input.reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب إعادة الفتح مطلوب', [
+            { path: 'reason' },
+          ]);
+        }
+        const before = await this.requireById(id);
+        if (['RESOLVED', 'REJECTED'].includes(before.status)) {
+          throw new DomainError('INVALID_TRANSITION', 'لا يُعاد فتح نزاع انتهى');
+        }
+        if (before.windowClosesAt.getTime() > Date.now()) {
+          throw new DomainError('INVALID_TRANSITION', 'مهلة النزاع لم تنقضِ بعد');
+        }
+        const hours = await this.settings.getNumber('disputeWindowHours', before.createdAt);
+        const now = new Date();
+        const closesAt = new Date(now.getTime() + hours * 3_600_000);
+        return this.unitOfWork.run(async (tx) => {
+          const db = asPrisma(tx);
+          const row = await db.dispute.update({
+            where: { id },
+            data: {
+              status: 'UNDER_REVIEW',
+              windowReopenedAt: now,
+              windowClosesAt: closesAt,
+            },
+          });
+          await db.auditEntry.create({
+            data: {
+              actorId: caller.id,
+              actorRole: caller.role,
+              entityType: 'Dispute',
+              entityId: id,
+              action: 'dispute.window-reopened',
+              before: {
+                status: before.status,
+                windowClosesAt: before.windowClosesAt.toISOString(),
+              } as never,
+              after: {
+                status: 'UNDER_REVIEW',
+                windowClosesAt: closesAt.toISOString(),
+                ownerApproved: input.ownerApproved ?? caller.role === 'OWNER',
+              } as never,
+              reason: input.reason.trim(),
+            },
+          });
+          await this.outbox.append(tx, {
+            type: EVENTS.disputeWindowReopened,
+            payload: {
+              disputeId: id,
+              dealId: before.dealId,
+              reason: input.reason.trim(),
+              actorId: caller.id,
+            },
+          });
+          const res = {
+            id: row.id,
+            status: row.status,
+            windowReopenedAt: row.windowReopenedAt,
+            windowClosesAt: row.windowClosesAt,
+          };
+          await store(db, res);
+          return res;
+        });
+      },
+    );
   }
 
   async requireById(id: string): Promise<DisputeRow> {
@@ -444,10 +485,11 @@ export class DisputesService {
       automatic: boolean;
     },
     actorId: string,
+    store?: (db: ReturnType<typeof asPrisma>, response: Record<string, unknown>) => Promise<void>,
   ): Promise<Record<string, unknown>> {
     const now = new Date();
     let holdEntryId: string | null = null;
-    const row = await this.unitOfWork.run(async (tx) => {
+    return this.unitOfWork.run(async (tx) => {
       const db = asPrisma(tx);
       const deal = await db.deal.findUnique({ where: { id: input.dealId } });
       if (!deal) throw new DomainError('NOT_FOUND', 'الصفقة غير موجودة');
@@ -514,9 +556,10 @@ export class DisputesService {
           automatic: input.automatic,
         },
       });
-      return dispute;
+      const view = this.view(dispute);
+      if (store) await store(db, view);
+      return view;
     });
-    return this.view(row);
   }
 
   private async contestedAmount(dealId: string, at: Date): Promise<bigint> {

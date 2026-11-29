@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   Patch,
   Post,
@@ -90,8 +91,9 @@ export class ShipmentController {
   create(
     @CurrentUser() user: AuthUser,
     @Body(new ValidationPipe(createSchema)) body: z.infer<typeof createSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.shipments.create(body, user);
+    return this.shipments.create(body, user, idempotencyKey);
   }
 
   @Get(':id')
@@ -106,14 +108,19 @@ export class ShipmentController {
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body(new ValidationPipe(patchSchema)) body: z.infer<typeof patchSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.shipments.patch(id, body, user);
+    return this.shipments.patch(id, body, user, idempotencyKey);
   }
 
   @Post(':id/verify')
   @Roles('TRADER')
-  verify(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.shipments.verify(id, user);
+  verify(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.shipments.verify(id, user, idempotencyKey);
   }
 
   @Post(':id/verify-override')
@@ -122,8 +129,9 @@ export class ShipmentController {
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body(new ValidationPipe(overrideSchema)) body: z.infer<typeof overrideSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.shipments.verifyOverride(id, body.reason, user);
+    return this.shipments.verifyOverride(id, body.reason, user, idempotencyKey);
   }
 
   @Post(':id/review')
@@ -132,32 +140,49 @@ export class ShipmentController {
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body(new ValidationPipe(reviewSchema)) body: z.infer<typeof reviewSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.shipments.review(id, body, user);
+    return this.shipments.review(id, body, user, idempotencyKey);
   }
 
   @Post(':id/list')
   @Roles('OFFICE_MANAGER')
-  listForSale(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.shipments.listForSale(id, user);
+  listForSale(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.shipments.listForSale(id, user, idempotencyKey);
   }
 
   @Post(':id/relist-request')
   @Roles('TRADER')
-  relistRequest(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.shipments.relistRequest(id, user);
+  relistRequest(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.shipments.relistRequest(id, user, idempotencyKey);
   }
 
   @Post(':id/relist')
   @Roles('OFFICE_MANAGER')
-  relist(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.shipments.relist(id, user);
+  relist(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.shipments.relist(id, user, idempotencyKey);
   }
 
   @Post(':id/withdraw')
   @Roles('TRADER')
-  withdraw(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.shipments.withdraw(id, user);
+  withdraw(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.shipments.withdraw(id, user, idempotencyKey);
   }
 
   @Post(':id/cancel')
@@ -166,7 +191,8 @@ export class ShipmentController {
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body(new ValidationPipe(reasonSchema)) body: z.infer<typeof reasonSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.shipments.cancel(id, body.reason, user);
+    return this.shipments.cancel(id, body.reason, user, idempotencyKey);
   }
 }

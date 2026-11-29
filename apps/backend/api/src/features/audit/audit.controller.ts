@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Post,
   Query,
   UseGuards,
@@ -49,8 +50,9 @@ export class AuditController {
   nameView(
     @Body() body: { partyId: string; reason: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.audit.recordNameView(body, user.id);
+    return this.audit.recordNameView(body, user.id, idempotencyKey);
   }
 
 }

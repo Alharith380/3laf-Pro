@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { DomainError } from '../../shared/domain/domain-error';
 import { assertEnum, MATERIAL_STATUSES } from '../../shared/domain/enum-guards';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 /**
  * Materials & grades (B1 · Sprint 2 ticket 2.1).
@@ -9,7 +10,10 @@ import { assertEnum, MATERIAL_STATUSES } from '../../shared/domain/enum-guards';
  */
 @Injectable()
 export class MaterialsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   async list(status?: string): Promise<Record<string, unknown>[]> {
     assertEnum('status', status, MATERIAL_STATUSES);
@@ -31,25 +35,34 @@ export class MaterialsService {
   }
 
   /** POST /materials — OWNER only (enforced by the controller). */
-  async create(input: {
-    name: string;
-    unit?: string;
-    status?: string;
-  }): Promise<Record<string, unknown>> {
-    if (!input.name?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'اسم المادة مطلوب', [
-        { path: 'name' },
-      ]);
-    }
-    const m = await this.prisma.material.create({
-      data: {
-        name: input.name.trim(),
-        unit: input.unit ?? 'TON',
-        status: (input.status as never) ?? 'ACTIVE',
+  async create(
+    input: { name: string; unit?: string; status?: string },
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'materials.create', ...input },
+      async ({ store }) => {
+        if (!input.name?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'اسم المادة مطلوب', [
+            { path: 'name' },
+          ]);
+        }
+        return this.prisma.$transaction(async (tx) => {
+          const m = await tx.material.create({
+            data: {
+              name: input.name.trim(),
+              unit: input.unit ?? 'TON',
+              status: (input.status as never) ?? 'ACTIVE',
+            },
+            include: { grades: true },
+          });
+          const res = this.view(m);
+          await store(tx, res);
+          return res;
+        });
       },
-      include: { grades: true },
-    });
-    return this.view(m);
+    );
   }
 
   async patch(
@@ -71,27 +84,38 @@ export class MaterialsService {
   async addGrade(
     materialId: string,
     input: { name: string; cleanliness?: string },
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    await this.getById(materialId);
-    if (!['FIRST', 'SECOND', 'THIRD'].includes(input.name)) {
-      throw new DomainError('VALIDATION_ERROR', 'الدرجة غير صالحة', [
-        { path: 'name' },
-      ]);
-    }
-    const existing = await this.prisma.materialGrade.findUnique({
-      where: { materialId_name: { materialId, name: input.name as never } },
-    });
-    if (existing) {
-      throw new DomainError('DUPLICATE_ENTRY', 'الدرجة مضافة مسبقاً');
-    }
-    const g = await this.prisma.materialGrade.create({
-      data: {
-        materialId,
-        name: input.name as never,
-        cleanliness: (input.cleanliness as never) ?? 'NONE',
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'materials.addGrade', materialId, ...input },
+      async ({ store }) => {
+        await this.getById(materialId);
+        if (!['FIRST', 'SECOND', 'THIRD'].includes(input.name)) {
+          throw new DomainError('VALIDATION_ERROR', 'الدرجة غير صالحة', [
+            { path: 'name' },
+          ]);
+        }
+        const existing = await this.prisma.materialGrade.findUnique({
+          where: { materialId_name: { materialId, name: input.name as never } },
+        });
+        if (existing) {
+          throw new DomainError('DUPLICATE_ENTRY', 'الدرجة مضافة مسبقاً');
+        }
+        return this.prisma.$transaction(async (tx) => {
+          const g = await tx.materialGrade.create({
+            data: {
+              materialId,
+              name: input.name as never,
+              cleanliness: (input.cleanliness as never) ?? 'NONE',
+            },
+          });
+          const res = this.gradeView(g);
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-    return this.gradeView(g);
+    );
   }
 
   async patchGrade(

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Post,
   Query,
   UseGuards,
@@ -72,7 +73,8 @@ export class PricesController {
       validTo?: string | null;
     },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.prices.approve(body, user.id);
+    return this.prices.approve(body, user.id, idempotencyKey);
   }
 }

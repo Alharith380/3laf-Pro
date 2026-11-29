@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-query';
 import { skipOf, pageOf } from '../../shared/application/pagination';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 export interface AuditQuery {
   userId?: string;
@@ -20,7 +21,10 @@ export interface AuditQuery {
  */
 @Injectable()
 export class AuditService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   async list(query: AuditQuery): Promise<{
     data: Record<string, unknown>[];
@@ -59,25 +63,36 @@ export class AuditService {
   async recordNameView(
     input: { partyId: string; reason: string },
     actorId: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    const row = await this.prisma.nameView.create({
-      data: {
-        partyId: input.partyId,
-        viewedBy: actorId,
-        reason: input.reason,
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'audit.recordNameView', ...input, actorId },
+      async ({ store }) => {
+        return this.prisma.$transaction(async (tx) => {
+          const row = await tx.nameView.create({
+            data: {
+              partyId: input.partyId,
+              viewedBy: actorId,
+              reason: input.reason,
+            },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole: 'OWNER',
+              entityType: 'NameView',
+              entityId: input.partyId,
+              action: 'name.viewed',
+              after: { reason: input.reason } as never,
+            },
+          });
+          const res = row as unknown as Record<string, unknown>;
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'OWNER',
-        entityType: 'NameView',
-        entityId: input.partyId,
-        action: 'name.viewed',
-        after: { reason: input.reason } as never,
-      },
-    });
-    return row as unknown as Record<string, unknown>;
+    );
   }
 
   async nameViews(partyId?: string): Promise<Record<string, unknown>[]> {

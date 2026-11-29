@@ -10,6 +10,7 @@ import {
 } from '../../shared/application/ports/internal/ledger.port';
 import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-query';
 import { skipOf, pageOf } from '../../shared/application/pagination';
+import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
 /**
  * Append-only ledger (B2 · Sprint 4).
@@ -21,7 +22,10 @@ import { skipOf, pageOf } from '../../shared/application/pagination';
  */
 @Injectable()
 export class LedgerService implements LedgerPort {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly idempotency: IdempotencyService,
+  ) {}
 
   /**
    * postEntry — the single write path (SPRINTS rule #3).
@@ -260,55 +264,64 @@ export class LedgerService implements LedgerPort {
     input: { entryId: string; reason: string },
     actorId: string,
     actorRole: string,
+    idempotencyKey?: string,
   ): Promise<Record<string, unknown>> {
-    if (!input.reason?.trim()) {
-      throw new DomainError('VALIDATION_ERROR', 'سبب العكس مطلوب');
-    }
-    const original = await this.prisma.ledgerEntry.findUnique({
-      where: { id: input.entryId },
-    });
-    if (!original) throw new DomainError('NOT_FOUND', 'القيد غير موجود');
-    if (original.reversesEntryId) {
-      throw new DomainError('DUPLICATE_ENTRY', 'القيد معكوس مسبقاً');
-    }
+    return this.idempotency.run<Record<string, unknown>>(
+      idempotencyKey,
+      { action: 'ledger.reverse', entryId: input.entryId, reason: input.reason, actorId },
+      async ({ store }) => {
+        if (!input.reason?.trim()) {
+          throw new DomainError('VALIDATION_ERROR', 'سبب العكس مطلوب');
+        }
+        const original = await this.prisma.ledgerEntry.findUnique({
+          where: { id: input.entryId },
+        });
+        if (!original) throw new DomainError('NOT_FOUND', 'القيد غير موجود');
+        if (original.reversesEntryId) {
+          throw new DomainError('DUPLICATE_ENTRY', 'القيد معكوس مسبقاً');
+        }
 
-    const result = await this.postEntry(null, {
-      reference: `REV-${original.receiptNumber}`,
-      debit: original.credit as never,
-      credit: original.debit as never,
-      amountCents: original.amountCents,
-      createdBy: actorId,
-      idempotencyKey: `reverse-${original.id}`,
-      note: input.reason,
-      debitPartyId: original.creditPartyId ?? undefined,
-      creditPartyId: original.debitPartyId ?? undefined,
-    });
+        return this.prisma.$transaction(async (tx) => {
+          const result = await this.postEntry(tx, {
+            reference: `REV-${original.receiptNumber}`,
+            debit: original.credit as never,
+            credit: original.debit as never,
+            amountCents: original.amountCents,
+            createdBy: actorId,
+            idempotencyKey: `reverse-${original.id}`,
+            note: input.reason,
+            debitPartyId: original.creditPartyId ?? undefined,
+            creditPartyId: original.debitPartyId ?? undefined,
+          });
 
-    // Link the reversal (a new row — never an UPDATE on the original).
-    await this.prisma.ledgerEntry.updateMany({
-      where: { id: result.entryId },
-      data: { reversesEntryId: original.id },
-    });
+          await tx.ledgerEntry.updateMany({
+            where: { id: result.entryId },
+            data: { reversesEntryId: original.id },
+          });
+          await tx.auditEntry.create({
+            data: {
+              actorId,
+              actorRole,
+              entityType: 'LedgerEntry',
+              entityId: original.id,
+              action: 'ledger.reversed',
+              after: { reversalEntryId: result.entryId, reason: input.reason } as never,
+              reason: input.reason,
+            },
+          });
 
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole,
-        entityType: 'LedgerEntry',
-        entityId: original.id,
-        action: 'ledger.reversed',
-        after: { reversalEntryId: result.entryId, reason: input.reason } as never,
-        reason: input.reason,
+          const res = {
+            originalEntryId: original.id,
+            reversalEntryId: result.entryId,
+            receiptNumber: result.receiptNumber,
+            amountCents: original.amountCents,
+            reason: input.reason,
+          } as Record<string, unknown>;
+          await store(tx, res);
+          return res;
+        });
       },
-    });
-
-    return {
-      originalEntryId: original.id,
-      reversalEntryId: result.entryId,
-      receiptNumber: result.receiptNumber,
-      amountCents: original.amountCents,
-      reason: input.reason,
-    };
+    );
   }
 
   /** Opens/closes an accounting period (used by settlements). */
@@ -320,20 +333,23 @@ export class LedgerService implements LedgerPort {
     if (period.closedAt) {
       throw new DomainError('INVALID_TRANSITION', 'الفترة مغلقة مسبقاً');
     }
-    await this.prisma.ledgerPeriod.update({
-      where: { id: periodId },
-      data: { closedAt: new Date() },
-    });
-    await this.prisma.auditEntry.create({
-      data: {
-        actorId,
-        actorRole: 'FINANCE_MANAGER',
-        entityType: 'LedgerPeriod',
-        entityId: periodId,
-        action: 'period.closed',
-        before: { closedAt: null } as never,
-        after: { closedAt: new Date().toISOString() } as never,
-      },
+    const closedAt = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.ledgerPeriod.update({
+        where: { id: periodId },
+        data: { closedAt },
+      });
+      await tx.auditEntry.create({
+        data: {
+          actorId,
+          actorRole: 'FINANCE_MANAGER',
+          entityType: 'LedgerPeriod',
+          entityId: periodId,
+          action: 'period.closed',
+          before: { closedAt: null } as never,
+          after: { closedAt: closedAt.toISOString() } as never,
+        },
+      });
     });
   }
 

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { DisputesService } from './disputes.service';
 import { CurrentUser } from '../../shared/presentation/decorators/current-user';
@@ -66,8 +66,9 @@ export class DisputesController {
   open(
     @CurrentUser() user: AuthUser,
     @Body(new ValidationPipe(openSchema)) body: z.infer<typeof openSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.disputes.open(body, user);
+    return this.disputes.open(body, user, idempotencyKey);
   }
 
   @Get(':id')
@@ -82,8 +83,9 @@ export class DisputesController {
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body(new ValidationPipe(reviewSchema)) body: z.infer<typeof reviewSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.disputes.review(id, body, user);
+    return this.disputes.review(id, body, user, idempotencyKey);
   }
 
   @Post(':id/evidence')
@@ -92,8 +94,9 @@ export class DisputesController {
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body(new ValidationPipe(evidenceSchema)) body: z.infer<typeof evidenceSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.disputes.addEvidence(id, body.evidenceIds, user);
+    return this.disputes.addEvidence(id, body.evidenceIds, user, idempotencyKey);
   }
 
   @Post(':id/reopen-window')
@@ -102,7 +105,8 @@ export class DisputesController {
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body(new ValidationPipe(reopenSchema)) body: z.infer<typeof reopenSchema>,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.disputes.reopenWindow(id, body, user);
+    return this.disputes.reopenWindow(id, body, user, idempotencyKey);
   }
 }

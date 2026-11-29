@@ -17,6 +17,7 @@ const service = new DeliveryService(
   null as never,
   null as never,
   null as never,
+  null as never,
 ) as unknown as { buildPreview: BuildPreview };
 
 const deal = { id: 'deal-1', lockedWeightKg: 25_000n, lockedPriceCents: 100_000n };

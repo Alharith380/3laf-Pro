@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Post,
   Query,
   UseGuards,
@@ -86,7 +87,8 @@ export class LedgerController {
     @Body(new ValidationPipe(reverseSchema))
     body: { entryId: string; reason: string },
     @CurrentUser() user: AuthUser,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.ledger.reverse(body, user.id, user.role);
+    return this.ledger.reverse(body, user.id, user.role, idempotencyKey);
   }
 }
