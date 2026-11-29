@@ -13,3 +13,12 @@ coverage/
 .env.*
 !.env.example
 *.log
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+
+# Workspace-local artifacts
+ui/
+apps/backend/api/pnpm-lock.yaml
+*.tsbuildinfo
