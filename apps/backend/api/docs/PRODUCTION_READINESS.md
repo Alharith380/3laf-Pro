@@ -44,11 +44,11 @@ setting is missing or weak. It never logs secret values.
 
 ## Database
 
-- Apply migrations with `pnpm run prisma:deploy` before starting the new build.
-- Run `pnpm run db:backup` on a schedule and store dumps outside the host.
-- Check every dump before relying on it: `pnpm run db:check-backup <dump>` reads
+- Apply migrations with `npm run prisma:deploy` before starting the new build.
+- Run `npm run db:backup` on a schedule and store dumps outside the host.
+- Check every dump before relying on it: `npm run db:check-backup <dump>` reads
   the archive and confirms the core tables are present.
-- Rehearse recovery with `CONFIRM_RESTORE=yes pnpm run db:restore <dump>` against
+- Rehearse recovery with `CONFIRM_RESTORE=yes npm run db:restore <dump>` against
   an empty scratch database, never against production. Verify `health/ready`
   and a few row counts, then drop the scratch database.
 - The ledger is append-only at the database level; never bypass `postEntry`.
@@ -109,7 +109,8 @@ Alert on:
 
 - HTTP 5xx rate and p95 latency.
 - `PAYMENT_GATEWAY_UNAVAILABLE` and webhook verification failures.
-- Outbox backlog (`OutboxEvent` rows without `processedEventId`) and listener errors.
+- Outbox backlog: `OutboxEvent` rows with `publishedAt` null, especially the age
+  of the oldest row, `attempts > 0`, and non-null `lastError`.
 - Database connections, disk, and backup age.
 - Ledger `UNBALANCED_ENTRY` or `IDEMPOTENCY_CONFLICT` spikes.
 

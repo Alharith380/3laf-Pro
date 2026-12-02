@@ -48,7 +48,10 @@ export class OutboxPublisher {
     try {
       const events = await this.prisma.outboxEvent.findMany({
         where: { publishedAt: null },
-        orderBy: { occurredAt: 'asc' },
+        // Fresh events first. Ordering purely by occurredAt lets a batch of
+        // repeatedly failing rows occupy every poll slot and starve newer
+        // events indefinitely; `attempts` keeps the poison rows behind them.
+        orderBy: [{ attempts: 'asc' }, { occurredAt: 'asc' }],
         take: limit,
         select: { id: true },
       });
