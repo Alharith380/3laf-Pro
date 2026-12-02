@@ -98,11 +98,8 @@ jobs:
       - name: Apply migrations
         run: pnpm exec prisma migrate deploy
 
-      - name: Contract tests
-        run: pnpm run test:contract
+      - name: Contract check
+        run: node tools/scripts/contract-check.mjs
 
-      - name: Object-level access control tests
-        run: pnpm exec jest --config ./test/jest-e2e.json --runInBand --testPathPatterns=access-control
-
-      - name: Scheduler safety tests
-        run: pnpm exec jest --config ./test/jest-e2e.json --runInBand --testPathPatterns=scheduler
+      - name: E2E suite
+        run: pnpm run test:e2e
