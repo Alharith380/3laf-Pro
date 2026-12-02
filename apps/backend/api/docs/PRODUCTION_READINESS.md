@@ -39,7 +39,11 @@ setting is missing or weak. It never logs secret values.
 
 - Apply migrations with `pnpm run prisma:deploy` before starting the new build.
 - Run `pnpm run db:backup` on a schedule and store dumps outside the host.
-- Rehearse recovery with `CONFIRM_RESTORE=yes pnpm run db:restore <dump>`.
+- Check every dump before relying on it: `pnpm run db:check-backup <dump>` reads
+  the archive and confirms the core tables are present.
+- Rehearse recovery with `CONFIRM_RESTORE=yes pnpm run db:restore <dump>` against
+  an empty scratch database, never against production. Verify `health/ready`
+  and a few row counts, then drop the scratch database.
 - The ledger is append-only at the database level; never bypass `postEntry`.
 - Financial writes run inside `unitOfWork.run()` with the outbox event in the
   same transaction.
