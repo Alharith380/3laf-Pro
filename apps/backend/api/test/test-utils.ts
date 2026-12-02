@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'crypto';
 import { AppModule } from '../src/app.module';
@@ -36,7 +37,8 @@ export interface TestContext {
 
 export async function createTestApp(): Promise<TestContext> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-  const app = moduleRef.createNestApplication({ rawBody: true });
+  const app = moduleRef.createNestApplication<NestExpressApplication>({ rawBody: true });
+  app.useBodyParser('json', { limit: config.requestBodyLimitBytes });
   app.setGlobalPrefix(config.basePath);
   // Same X-Request-Id middleware as main.ts, so HTTP-level tests see the
   // production contract (including on error responses).

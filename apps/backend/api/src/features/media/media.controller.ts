@@ -29,8 +29,8 @@ const ALL = [
 ];
 
 const uploadSchema = z.object({
-  url: z.string().min(1).optional(),
-  fileName: z.string().min(1).optional(),
+  url: z.string().min(1).max(2048).optional(),
+  fileName: z.string().min(1).max(255).optional(),
   contentBase64: z.string().min(1).optional(),
 });
 

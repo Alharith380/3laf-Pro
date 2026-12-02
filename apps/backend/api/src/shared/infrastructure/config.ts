@@ -32,6 +32,11 @@ function listOf(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
+function positiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
 const WEAK_SECRETS = new Set([
   'dev-only-secret',
   'change-me',
@@ -74,6 +79,13 @@ export const config = {
   },
   get mediaLocalDir() {
     return process.env.MEDIA_LOCAL_DIR ?? './uploads';
+  },
+  get mediaMaxUploadBytes() {
+    return positiveInt(process.env.MEDIA_MAX_UPLOAD_BYTES, 5 * 1024 * 1024);
+  },
+  get requestBodyLimitBytes() {
+    // Base64 expands bytes by 4/3; keep room for the JSON envelope.
+    return Math.ceil((this.mediaMaxUploadBytes * 4) / 3) + 32 * 1024;
   },
   get vehicleCheckUrl() {
     return process.env.VEHICLE_CHECK_URL ?? '';

@@ -14,6 +14,8 @@ Operational checklist for running the API with real money and real users.
 | `VEHICLE_CHECK_TOKEN` | Bearer token for the vehicle-verification provider (when required) |
 | `CORS_ORIGINS` | Comma-separated trusted frontend origins |
 | `TRUST_PROXY` | Reverse-proxy hop count (for example `1`) |
+| `MEDIA_LOCAL_DIR` | Writable directory for locally stored uploads (default `./uploads`) |
+| `MEDIA_MAX_UPLOAD_BYTES` | Maximum decoded size per upload (default 5 MiB) |
 | `PORT` | HTTP port |
 | `NODE_ENV` | Must be `production` |
 
@@ -66,6 +68,18 @@ setting is missing or weak. It never logs secret values.
   marks it published after all handlers succeed, so concurrent instances cannot
   publish the same event twice.
 
+## Media
+
+- Uploads are capped by `MEDIA_MAX_UPLOAD_BYTES` before and after base64
+  decoding, and `fileName` is reduced to a safe basename.
+- Stored URLs must be `https` (plain `http` is accepted only outside production)
+  or an internal `/uploads/` path; `javascript:`, `data:`, `file:` and other
+  schemes are rejected.
+- Local disk storage works for a single instance only. For multi-instance or
+  durable storage, mount `MEDIA_LOCAL_DIR` on shared storage or add an
+  S3-compatible driver and serve uploads through a CDN.
+- Uploads are private to their owner; other users receive `NOT_FOUND`.
+
 ## Health
 
 - `GET /api/v1/health` is liveness and always returns `{ "status": "ok" }`.
@@ -94,6 +108,7 @@ Alert on:
 - [ ] Strong `JWT_SECRET` and Stripe keys loaded from a secret manager.
 - [ ] `VEHICLE_CHECK_URL` (and token if needed) points at the production provider.
 - [ ] `CORS_ORIGINS` and `TRUST_PROXY` set for the real topology.
+- [ ] `MEDIA_LOCAL_DIR` is writable, or an S3-compatible driver is configured.
 - [ ] TLS enforced at the edge.
 - [ ] Database backups scheduled and one restore rehearsed.
 - [ ] Monitoring and alerts enabled for the signals above.

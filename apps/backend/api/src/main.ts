@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { AppModule } from './app.module';
@@ -31,10 +32,11 @@ async function bootstrap(): Promise<void> {
 
   // rawBody keeps the exact bytes of every JSON request so the Stripe webhook
   // can verify its signature; other routes still receive a parsed body.
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: ['error', 'warn', 'log'],
     rawBody: true,
   });
+  app.useBodyParser('json', { limit: config.requestBodyLimitBytes });
 
   const http = app.getHttpAdapter().getInstance();
   http.set('trust proxy', config.trustProxy);
