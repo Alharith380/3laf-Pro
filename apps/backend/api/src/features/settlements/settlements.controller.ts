@@ -55,8 +55,8 @@ export class SettlementsController {
 
   @Get('settlements/:id')
   @Roles(...ADMIN, 'TRADER', 'CRUSHER', 'FARMER', 'MILK_COLLECTOR')
-  get(@Param('id') id: string) {
-    return this.settlements.getById(id);
+  get(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.settlements.getById(id, user);
   }
 
   @Post('settlements/:id/execute')
@@ -81,8 +81,8 @@ export class SettlementsController {
 
   @Get('settlements/:id/statements')
   @Roles(...ADMIN, 'TRADER', 'CRUSHER', 'FARMER', 'MILK_COLLECTOR')
-  statements(@Param('id') id: string) {
-    return this.settlements.statements(id);
+  statements(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.settlements.statements(id, user);
   }
 
   @Post('me/payout-account')

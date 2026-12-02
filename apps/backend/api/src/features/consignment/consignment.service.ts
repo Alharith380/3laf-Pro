@@ -13,6 +13,13 @@ import { SettingsService } from '../settings';
 import { ShipmentService } from '../shipment';
 import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
+const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
+
+export interface Caller {
+  id: string;
+  role: string;
+}
+
 /**
  * Consignment (B1: intake/list · B2: netting & offsets — Sprint 7).
  * B2 ticket 7.1 `/settle`: deduct 7% consignment fee, offset the farmer's
@@ -29,12 +36,25 @@ export class ConsignmentService {
     private readonly idempotency: IdempotencyService,
   ) {}
 
-  async list(query: { status?: string } = {}): Promise<
-    Record<string, unknown>[]
-  > {
+  async list(
+    query: { status?: string } = {},
+    caller: Caller,
+  ): Promise<Record<string, unknown>[]> {
     assertEnum('status', query.status, CONSIGNMENT_STATUSES);
+    let farmerId: string | undefined;
+    if (!ADMIN.includes(caller.role)) {
+      const farmer = await this.prisma.farmer.findUnique({
+        where: { userId: caller.id },
+        select: { id: true },
+      });
+      if (!farmer) return [];
+      farmerId = farmer.id;
+    }
     const rows = await this.prisma.consignment.findMany({
-      where: query.status ? { status: query.status as never } : undefined,
+      where: {
+        ...(farmerId ? { farmerId } : {}),
+        ...(query.status ? { status: query.status as never } : {}),
+      },
       orderBy: { createdAt: 'desc' },
       take: 200,
       include: { farmer: { include: { user: { select: { fullName: true } } } } },
@@ -42,12 +62,22 @@ export class ConsignmentService {
     return rows.map((c) => this.view(c));
   }
 
-  async getById(id: string): Promise<Record<string, unknown>> {
+  async getById(
+    id: string,
+    caller: Caller,
+  ): Promise<Record<string, unknown>> {
     const c = await this.prisma.consignment.findUnique({
       where: { id },
-      include: { farmer: { include: { user: { select: { fullName: true } } } } },
+      include: {
+        farmer: {
+          include: { user: { select: { id: true, fullName: true } } },
+        },
+      },
     });
     if (!c) throw new DomainError('NOT_FOUND', 'شحنة الأمانة غير موجودة');
+    if (!ADMIN.includes(caller.role) && c.farmer.user.id !== caller.id) {
+      throw new DomainError('NOT_FOUND', 'شحنة الأمانة غير موجودة');
+    }
     return this.view(c);
   }
 

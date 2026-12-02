@@ -38,8 +38,8 @@ export class ConsignmentController {
 
   @Get()
   @Roles(...ADMIN, 'FARMER')
-  list(@Query('status') status?: string) {
-    return this.consignments.list({ status });
+  list(@CurrentUser() user: AuthUser, @Query('status') status?: string) {
+    return this.consignments.list({ status }, user);
   }
 
   @Post()
@@ -71,8 +71,8 @@ export class ConsignmentController {
 
   @Get(':id')
   @Roles(...ADMIN, 'FARMER')
-  get(@Param('id') id: string) {
-    return this.consignments.getById(id);
+  get(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.consignments.getById(id, user);
   }
 
   @Post(':id/settle')

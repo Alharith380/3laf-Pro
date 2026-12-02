@@ -12,6 +12,13 @@ import { EVENTS, POLICY } from '../../shared/domain/constants';
 import { verifyPassword } from '../../shared/infrastructure/crypto';
 import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
+const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
+
+export interface Caller {
+  id: string;
+  role: string;
+}
+
 /**
  * Guarantees (B2 · Sprint 3 tickets 3.2/3.3, Sprint 7 tickets 7.2/7.3).
  * One active guarantee per collector. verifyGuarantee locks the cap row
@@ -24,8 +31,11 @@ export class GuaranteesService implements GuaranteePort {
     private readonly idempotency: IdempotencyService,
   ) {}
 
-  async list(): Promise<Record<string, unknown>[]> {
+  async list(caller: Caller): Promise<Record<string, unknown>[]> {
     const rows = await this.prisma.guarantee.findMany({
+      where: ADMIN.includes(caller.role)
+        ? undefined
+        : { collectorId: caller.id },
       orderBy: { createdAt: 'desc' },
     });
     return rows.map((g) => this.view(g));
@@ -136,11 +146,20 @@ export class GuaranteesService implements GuaranteePort {
     );
   }
 
-  async getById(id: string): Promise<Record<string, unknown>> {
+  async getById(
+    id: string,
+    caller: Caller,
+  ): Promise<Record<string, unknown>> {
     const guarantee = await this.prisma.guarantee.findUnique({
       where: { id },
     });
     if (!guarantee) throw new DomainError('NOT_FOUND', 'عقد الكفالة غير موجود');
+    if (
+      !ADMIN.includes(caller.role) &&
+      guarantee.collectorId !== caller.id
+    ) {
+      throw new DomainError('NOT_FOUND', 'عقد الكفالة غير موجود');
+    }
     // Farmers linked through their collector (one active guarantee per collector)
     const farmers = await this.prisma.farmer.findMany({
       where: { collectorId: guarantee.collectorId },

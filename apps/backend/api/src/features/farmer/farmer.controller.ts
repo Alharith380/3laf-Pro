@@ -74,8 +74,8 @@ export class FarmerController {
     'FARMER',
     'MILK_COLLECTOR',
   )
-  account(@Param('id') id: string) {
-    return this.farmers.account(id);
+  account(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.farmers.accountFor(id, user);
   }
 
   @Post('farmers/feed-requests')

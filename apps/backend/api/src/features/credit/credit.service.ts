@@ -11,6 +11,13 @@ import {
 import { POLICY, EVENTS } from '../../shared/domain/constants';
 import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
+const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
+
+export interface Caller {
+  id: string;
+  role: string;
+}
+
 /**
  * Credit accounts (B2 · Sprint 2, ticket 2.1).
  * Concurrency: SELECT … FOR UPDATE on the account row inside the tx —
@@ -144,13 +151,16 @@ export class CreditService implements CreditPort {
 
   async getByCrusher(
     crusherId: string,
-    viewerRole?: string,
+    caller: Caller,
   ): Promise<Record<string, unknown>> {
+    if (!ADMIN.includes(caller.role) && crusherId !== caller.id) {
+      throw new DomainError('NOT_FOUND', 'حساب الائتمان غير موجود');
+    }
     const acc = await this.prisma.creditAccount.findUnique({
       where: { crusherId },
     });
     if (!acc) {
-      if (viewerRole === 'CRUSHER') {
+      if (caller.role === 'CRUSHER') {
         return {
           crusherId,
           limitCents: 0n,

@@ -35,7 +35,7 @@ export class CreditController {
   @Get(':crusherId')
   @Roles('OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER', 'CRUSHER')
   get(@Param('crusherId') crusherId: string, @CurrentUser() user: AuthUser) {
-    return this.credit.getByCrusher(crusherId, user.role);
+    return this.credit.getByCrusher(crusherId, user);
   }
 
   @Patch(':crusherId')

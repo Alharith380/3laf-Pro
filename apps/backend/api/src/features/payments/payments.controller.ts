@@ -88,8 +88,8 @@ export class PaymentsController {
 
   @Get(':id')
   @Roles(...ADMIN, 'TRADER', 'CRUSHER', 'FARMER', 'MILK_COLLECTOR', 'INVESTOR')
-  get(@Param('id') id: string) {
-    return this.payments.getById(id);
+  get(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.payments.getById(id, user);
   }
 
   @Post(':id/confirm')

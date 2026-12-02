@@ -10,6 +10,13 @@ import { skipOf, pageOf } from '../../shared/application/pagination';
 import { assertEnum, PAYMENT_STATUSES } from '../../shared/domain/enum-guards';
 import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
+const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
+
+interface Caller {
+  id: string;
+  role: string;
+}
+
 export interface ApplyPaymentResult {
   paymentId: string;
   status: string;
@@ -62,12 +69,15 @@ export class PaymentsService {
     };
   }
 
-  async getById(id: string): Promise<Record<string, unknown>> {
+  async getById(id: string, caller: Caller): Promise<Record<string, unknown>> {
     const p = await this.prisma.payment.findUnique({
       where: { id },
       include: { result: true },
     });
     if (!p) throw new DomainError('NOT_FOUND', 'الدفعة غير موجودة');
+    if (!ADMIN.includes(caller.role) && p.partyId !== caller.id) {
+      throw new DomainError('NOT_FOUND', 'الدفعة غير موجودة');
+    }
     return this.view(p);
   }
 

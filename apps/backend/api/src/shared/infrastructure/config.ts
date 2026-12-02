@@ -107,6 +107,9 @@ export function assertProductionConfig(): void {
     problems.push('JWT_SECRET must be a random value with at least 32 characters');
   }
   if (!config.stripeWebhookSecret) problems.push('STRIPE_WEBHOOK_SECRET is required');
+  if (!config.vehicleCheckUrl) {
+    problems.push('VEHICLE_CHECK_URL is required so vehicle checks never fall back to a stub');
+  }
   if (config.corsOrigins.length === 0) {
     problems.push('CORS_ORIGINS must list the trusted frontend origins');
   }

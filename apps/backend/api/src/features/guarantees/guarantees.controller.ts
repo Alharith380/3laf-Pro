@@ -40,8 +40,8 @@ export class GuaranteesController {
 
   @Get()
   @Roles('OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER', 'MILK_COLLECTOR')
-  list() {
-    return this.guarantees.list();
+  list(@CurrentUser() user: AuthUser) {
+    return this.guarantees.list(user);
   }
 
   @Post()
@@ -57,8 +57,8 @@ export class GuaranteesController {
 
   @Get(':id')
   @Roles('OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER', 'MILK_COLLECTOR')
-  get(@Param('id') id: string) {
-    return this.guarantees.getById(id);
+  get(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.guarantees.getById(id, user);
   }
 
   @Post(':id/sign')

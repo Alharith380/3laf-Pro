@@ -10,6 +10,8 @@ Operational checklist for running the API with real money and real users.
 | `JWT_SECRET` | Random secret, at least 32 characters |
 | `STRIPE_SECRET_KEY` | Stripe server key |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
+| `VEHICLE_CHECK_URL` | External vehicle-verification endpoint |
+| `VEHICLE_CHECK_TOKEN` | Bearer token for the vehicle-verification provider (when required) |
 | `CORS_ORIGINS` | Comma-separated trusted frontend origins |
 | `TRUST_PROXY` | Reverse-proxy hop count (for example `1`) |
 | `PORT` | HTTP port |
@@ -47,6 +49,14 @@ setting is missing or weak. It never logs secret values.
   `FOR UPDATE` and finalization is skipped when the session is not `PENDING`.
 - Amount mismatches are rejected before any booking.
 
+## Vehicle checks
+
+- In production `VEHICLE_CHECK_URL` is required. When the provider is missing or
+  unreachable, the check fails closed with `UNAVAILABLE`; it never falls back to
+  the local stub, which only runs in development and tests.
+- Provider errors and invalid response payloads are also treated as `UNAVAILABLE`,
+  so a shipment is never marked `VERIFIED` without a real provider answer.
+
 ## Health
 
 - `GET /api/v1/health` is liveness and always returns `{ "status": "ok" }`.
@@ -73,6 +83,7 @@ Alert on:
 ## Go-live checklist
 
 - [ ] Strong `JWT_SECRET` and Stripe keys loaded from a secret manager.
+- [ ] `VEHICLE_CHECK_URL` (and token if needed) points at the production provider.
 - [ ] `CORS_ORIGINS` and `TRUST_PROXY` set for the real topology.
 - [ ] TLS enforced at the edge.
 - [ ] Database backups scheduled and one restore rehearsed.

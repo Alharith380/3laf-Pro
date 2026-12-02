@@ -100,3 +100,6 @@ jobs:
 
       - name: Contract tests
         run: pnpm run test:contract
+
+      - name: Object-level access control tests
+        run: pnpm exec jest --config ./test/jest-e2e.json --runInBand --testPathPatterns=access-control

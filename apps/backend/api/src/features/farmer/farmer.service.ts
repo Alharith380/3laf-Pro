@@ -6,6 +6,13 @@ import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-qu
 import { skipOf, pageOf } from '../../shared/application/pagination';
 import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
+const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
+
+export interface Caller {
+  id: string;
+  role: string;
+}
+
 /**
  * Farmers (B2 · Sprint 3 tickets 3.1/3.4, Sprint 7 ticket 7.4).
  * FRM-1: the balance MAY be negative — shown to farmer, guarantor and
@@ -279,6 +286,29 @@ export class FarmerService {
   async accountByUser(userId: string): Promise<Record<string, unknown>> {
     const farmer = await this.byUserId(userId);
     return this.account(farmer.id);
+  }
+
+  /**
+   * GET /farmers/:id/account — administration, the farmer himself or the
+   * collector who guarantees him. Anyone else gets NOT_FOUND.
+   */
+  async accountFor(
+    farmerId: string,
+    caller: Caller,
+  ): Promise<Record<string, unknown>> {
+    const row = await this.prisma.farmer.findUnique({
+      where: { id: farmerId },
+      select: { userId: true, collectorId: true },
+    });
+    const allowed =
+      row &&
+      (ADMIN.includes(caller.role) ||
+        row.userId === caller.id ||
+        (caller.role === 'MILK_COLLECTOR' && row.collectorId === caller.id));
+    if (!row || !allowed) {
+      throw new DomainError('NOT_FOUND', 'الفلاح غير موجود');
+    }
+    return this.account(farmerId);
   }
 
   /** Resolves the Farmer row for the logged-in FARMER user (1:1). */

@@ -9,9 +9,9 @@ import {
 const STATUSES = ['VERIFIED', 'MISMATCH', 'NOT_FOUND', 'UNAVAILABLE'];
 
 /**
- * External vehicle-check adapter. In production it calls VEHICLE_CHECK_URL;
- * without that URL it uses a deterministic local stub so drafts can still be
- * saved and the state machine can be exercised in development/tests.
+ * External vehicle-check adapter. In production it calls VEHICLE_CHECK_URL and
+ * fails closed when the provider is not configured; the deterministic local
+ * stub is only for development and tests.
  */
 @Injectable()
 export class VehicleCheckAdapter implements VehicleCheckPort {
@@ -48,6 +48,13 @@ export class VehicleCheckAdapter implements VehicleCheckPort {
       } catch {
         return { status: 'UNAVAILABLE', message: 'external check timed out' };
       }
+    }
+
+    if (config.isProduction) {
+      return {
+        status: 'UNAVAILABLE',
+        message: 'خدمة التحقق من المركبات غير مهيأة',
+      };
     }
 
     const plate = input.plateNumber.toUpperCase();

@@ -15,6 +15,13 @@ import { buildMeta, PageMeta } from '../../shared/presentation/dto/pagination-qu
 import { skipOf, pageOf } from '../../shared/application/pagination';
 import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
 
+const ADMIN = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
+
+export interface Caller {
+  id: string;
+  role: string;
+}
+
 /**
  * Settlements (B2 · Sprint 6).
  *  - Scheduled Mon/Thu from Policy; holidays roll to the next workday (STL-6)
@@ -67,9 +74,12 @@ export class SettlementsService {
     };
   }
 
-  async getById(id: string): Promise<Record<string, unknown>> {
+  async getById(id: string, caller: Caller): Promise<Record<string, unknown>> {
     const s = await this.prisma.settlement.findUnique({ where: { id } });
     if (!s) throw new DomainError('NOT_FOUND', 'التسوية غير موجودة');
+    if (!ADMIN.includes(caller.role) && s.partyId !== caller.id) {
+      throw new DomainError('NOT_FOUND', 'التسوية غير موجودة');
+    }
     return this.view(s);
   }
 
@@ -324,9 +334,15 @@ export class SettlementsService {
   }
 
   /** GET /settlements/:id/statements — per-party statements (STL-4). */
-  async statements(id: string): Promise<Record<string, unknown>> {
+  async statements(
+    id: string,
+    caller: Caller,
+  ): Promise<Record<string, unknown>> {
     const s = await this.prisma.settlement.findUnique({ where: { id } });
     if (!s) throw new DomainError('NOT_FOUND', 'التسوية غير موجودة');
+    if (!ADMIN.includes(caller.role) && s.partyId !== caller.id) {
+      throw new DomainError('NOT_FOUND', 'التسوية غير موجودة');
+    }
     return this.ledger.statement(s.partyId);
   }
 
