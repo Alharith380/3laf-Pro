@@ -16,6 +16,13 @@ Operational checklist for running the API with real money and real users.
 | `TRUST_PROXY` | Reverse-proxy hop count (for example `1`) |
 | `MEDIA_LOCAL_DIR` | Writable directory for locally stored uploads (default `./uploads`) |
 | `MEDIA_MAX_UPLOAD_BYTES` | Maximum decoded size per upload (default 5 MiB) |
+| `MEDIA_DRIVER` | `local` (default) or `s3` |
+| `S3_BUCKET` | Bucket for uploads when `MEDIA_DRIVER=s3` |
+| `S3_REGION` | Bucket region (or use `S3_ENDPOINT` for MinIO/R2) |
+| `S3_ENDPOINT` | Custom S3-compatible endpoint |
+| `S3_FORCE_PATH_STYLE` | `true` for MinIO-style path addressing |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Optional static credentials; omit to use the instance role |
+| `S3_PUBLIC_BASE_URL` | Public CDN or bucket URL used in stored media links |
 | `PORT` | HTTP port |
 | `NODE_ENV` | Must be `production` |
 
@@ -80,9 +87,16 @@ setting is missing or weak. It never logs secret values.
   or an internal `/uploads/` path; `javascript:`, `data:`, `file:` and other
   schemes are rejected.
 - Local disk storage works for a single instance only. For multi-instance or
-  durable storage, mount `MEDIA_LOCAL_DIR` on shared storage or add an
-  S3-compatible driver and serve uploads through a CDN.
-- Uploads are private to their owner; other users receive `NOT_FOUND`.
+  durable storage, set `MEDIA_DRIVER=s3` and serve uploads through a CDN.
+- With `MEDIA_DRIVER=s3`, `assertProductionConfig()` requires `S3_BUCKET`, a
+  region or endpoint, and `S3_PUBLIC_BASE_URL`. Credentials are optional and
+  fall back to the instance role when omitted.
+- S3 uploads set `ContentType` from the file extension and an immutable
+  one-year `Cache-Control`; a storage failure returns `MEDIA_STORAGE_UNAVAILABLE`
+  (`503`) instead of storing a broken link.
+- Uploads are private to their owner in the API; other users receive `NOT_FOUND`.
+  Object keys contain a random id, but the bucket or CDN must still be protected
+  separately (for example signed CDN access) when evidence must stay confidential.
 
 ## Health
 
@@ -112,7 +126,7 @@ Alert on:
 - [ ] Strong `JWT_SECRET` and Stripe keys loaded from a secret manager.
 - [ ] `VEHICLE_CHECK_URL` (and token if needed) points at the production provider.
 - [ ] `CORS_ORIGINS` and `TRUST_PROXY` set for the real topology.
-- [ ] `MEDIA_LOCAL_DIR` is writable, or an S3-compatible driver is configured.
+- [ ] `MEDIA_LOCAL_DIR` is writable, or `MEDIA_DRIVER=s3` with bucket and CDN set.
 - [ ] TLS enforced at the edge.
 - [ ] Database backups scheduled and one restore rehearsed.
 - [ ] Monitoring and alerts enabled for the signals above.

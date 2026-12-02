@@ -1,11 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'fs';
-import { basename, join } from 'path';
+import { basename } from 'path';
 import { PrismaService } from '../../database/prisma.service';
 import { DomainError } from '../../shared/domain/domain-error';
 import { config } from '../../shared/infrastructure/config';
 import { IdempotencyService } from '../../shared/infrastructure/idempotency.service';
+import { MEDIA_STORAGE, contentTypeFor, MediaStorage } from './media-storage';
 
 const ADMIN_ROLES = ['OWNER', 'OFFICE_MANAGER', 'FINANCE_MANAGER'];
 const LOCAL_UPLOAD_PREFIX = '/uploads/';
@@ -90,6 +90,7 @@ export class MediaService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly idempotency: IdempotencyService,
+    @Inject(MEDIA_STORAGE) private readonly storage: MediaStorage,
   ) {}
 
   async upload(
@@ -121,12 +122,13 @@ export class MediaService {
           }
           const maxBytes = config.mediaMaxUploadBytes;
           const buffer = decodeBase64(input.contentBase64, maxBytes);
-          const id = randomUUID();
           const safeName = safeFileName(input.fileName);
-          const dir = join(process.cwd(), config.mediaLocalDir);
-          if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-          writeFileSync(join(dir, `${id}-${safeName}`), buffer);
-          url = `${LOCAL_UPLOAD_PREFIX}${id}-${safeName}`;
+          const key = `${randomUUID()}-${safeName}`;
+          url = await this.storage.put({
+            key,
+            body: buffer,
+            contentType: contentTypeFor(safeName),
+          });
         }
 
         return this.prisma.$transaction(async (tx) => {
