@@ -104,6 +104,23 @@ describe('Media upload hardening over HTTP (real PostgreSQL)', () => {
     );
   });
 
+  it('serves locally stored uploads from /uploads', async () => {
+    process.env.MEDIA_MAX_UPLOAD_BYTES = '1024';
+    const token = await tokenFor(ctx, ctx.fixture.crusher);
+    const bytes = Buffer.from('evidence-bytes');
+
+    const res = await upload(token, {
+      contentBase64: bytes.toString('base64'),
+      fileName: 'photo.png',
+    }).expect(201);
+    const url = String(res.body.data.url);
+
+    const file = await http().get(url).expect(200);
+    expect(file.headers['content-type']).toContain('image/png');
+    expect(file.headers['cache-control']).toContain('immutable');
+    expect(file.body).toEqual(bytes);
+  });
+
   it('accepts uploads above the default 100kb parser limit', async () => {
     process.env.MEDIA_MAX_UPLOAD_BYTES = String(256 * 1024);
     const token = await tokenFor(ctx, ctx.fixture.crusher);

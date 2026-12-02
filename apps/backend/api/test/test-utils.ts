@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { randomUUID } from 'crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/database/prisma.service';
+import { serveLocalUploads } from '../src/features/media/media-static';
 import { config } from '../src/shared/infrastructure/config';
 import { OutboxPublisher } from '../src/shared/infrastructure/outbox.publisher';
 import { DealsService } from '../src/features/deals';
@@ -40,6 +41,7 @@ export async function createTestApp(): Promise<TestContext> {
   const app = moduleRef.createNestApplication<NestExpressApplication>({ rawBody: true });
   app.useBodyParser('json', { limit: config.requestBodyLimitBytes });
   app.setGlobalPrefix(config.basePath);
+  serveLocalUploads(app);
   // Same X-Request-Id middleware as main.ts, so HTTP-level tests see the
   // production contract (including on error responses).
   app.use((req: any, res: any, next: any) => {

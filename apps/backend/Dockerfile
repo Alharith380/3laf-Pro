@@ -19,7 +19,9 @@ WORKDIR /app
 ENV NODE_ENV=production
 RUN apk add --no-cache openssl \
     && addgroup -S nodejs \
-    && adduser -S nest -G nodejs
+    && adduser -S nest -G nodejs \
+    && mkdir -p /data/uploads \
+    && chown nest:nodejs /data/uploads
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/prisma ./prisma

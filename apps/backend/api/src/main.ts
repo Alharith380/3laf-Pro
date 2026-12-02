@@ -3,6 +3,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { AppModule } from './app.module';
+import { serveLocalUploads } from './features/media/media-static';
 import { assertProductionConfig, config } from './shared/infrastructure/config';
 import { DomainError } from './shared/domain/domain-error';
 
@@ -45,6 +46,9 @@ async function bootstrap(): Promise<void> {
   app.setGlobalPrefix(config.basePath);
   app.use(helmet());
   app.enableShutdownHooks();
+
+  // Locally stored uploads are served from /uploads, outside the API prefix.
+  serveLocalUploads(app);
 
   // X-Request-Id on every response (set before rate limits / filters).
   app.use((req: any, res: any, next: any) => {

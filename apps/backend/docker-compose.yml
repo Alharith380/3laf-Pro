@@ -29,8 +29,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me-in-staging}
       PORT: 3000
       NODE_ENV: production
+      MEDIA_LOCAL_DIR: /data/uploads
     ports:
       - "3000:3000"
+    volumes:
+      - uploads:/data/uploads
 
   mock:
     image: node:20-alpine
@@ -46,3 +49,4 @@ services:
 
 volumes:
   pgdata:
+  uploads:

@@ -86,8 +86,12 @@ setting is missing or weak. It never logs secret values.
 - Stored URLs must be `https` (plain `http` is accepted only outside production)
   or an internal `/uploads/` path; `javascript:`, `data:`, `file:` and other
   schemes are rejected.
-- Local disk storage works for a single instance only. For multi-instance or
-  durable storage, set `MEDIA_DRIVER=s3` and serve uploads through a CDN.
+- With `MEDIA_DRIVER=local`, files are written under `MEDIA_LOCAL_DIR` and served
+  by the API at `/uploads/<key>` with an immutable one-year cache. Local storage
+  is for development or a single instance with a persistent volume; use
+  `MEDIA_DRIVER=s3` for multi-instance or durable storage.
+- When the API sits behind a path-filtering proxy, forward `/uploads/*` to the
+  API as well as `/api/*`; otherwise locally stored media links will not load.
 - With `MEDIA_DRIVER=s3`, `assertProductionConfig()` requires `S3_BUCKET`, a
   region or endpoint, and `S3_PUBLIC_BASE_URL`. Credentials are optional and
   fall back to the instance role when omitted.
@@ -127,7 +131,7 @@ Alert on:
 - [ ] Strong `JWT_SECRET` and Stripe keys loaded from a secret manager.
 - [ ] `VEHICLE_CHECK_URL` (and token if needed) points at the production provider.
 - [ ] `CORS_ORIGINS` and `TRUST_PROXY` set for the real topology.
-- [ ] `MEDIA_LOCAL_DIR` is writable, or `MEDIA_DRIVER=s3` with bucket and CDN set.
+- [ ] `MEDIA_LOCAL_DIR` is writable and persisted, or `MEDIA_DRIVER=s3` with bucket and CDN set.
 - [ ] TLS enforced at the edge.
 - [ ] Database backups scheduled and one restore rehearsed.
 - [ ] Monitoring and alerts enabled for the signals above.
