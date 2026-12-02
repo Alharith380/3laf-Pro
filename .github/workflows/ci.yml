@@ -103,3 +103,6 @@ jobs:
 
       - name: Object-level access control tests
         run: pnpm exec jest --config ./test/jest-e2e.json --runInBand --testPathPatterns=access-control
+
+      - name: Scheduler safety tests
+        run: pnpm exec jest --config ./test/jest-e2e.json --runInBand --testPathPatterns=scheduler

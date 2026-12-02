@@ -57,6 +57,15 @@ setting is missing or weak. It never logs secret values.
 - Provider errors and invalid response payloads are also treated as `UNAVAILABLE`,
   so a shipment is never marked `VERIFIED` without a real provider answer.
 
+## Scheduled jobs
+
+- Settlement schedule, delivery auto-confirm and shipment expiry run on every
+  API instance, but each run takes a PostgreSQL advisory lock, so only one
+  instance executes it at a time.
+- The outbox publisher claims each event with `FOR UPDATE SKIP LOCKED` and only
+  marks it published after all handlers succeed, so concurrent instances cannot
+  publish the same event twice.
+
 ## Health
 
 - `GET /api/v1/health` is liveness and always returns `{ "status": "ok" }`.

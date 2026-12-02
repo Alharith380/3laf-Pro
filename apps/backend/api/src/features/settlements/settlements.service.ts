@@ -419,9 +419,8 @@ export class SettlementsService {
   }
 
   /**
-   * Schedule job: create SCHEDULED settlements for Mon/Thu (from Policy),
-   * rolling holiday dates to the first working day (STL-1/STL-6), and
-   * return DEFERRED rows to SCHEDULED once their freeze expires (STL-7).
+   * Schedule job: reactivate DEFERRED rows once their freeze expires (STL-7)
+   * and emit settlement.due on settlement days (STL-1/STL-6).
    */
   async runSchedule(now: Date = new Date()): Promise<{
     created: number;
@@ -439,23 +438,24 @@ export class SettlementsService {
       data: { status: 'SCHEDULED', deferredReason: null, deferredUntil: null },
     });
 
-    // 2) Due date today (rolled off holidays/weekends) → emit settlement.due.
-    const due = await this.prisma.settlement.findMany({
-      where: {
-        status: 'SCHEDULED',
-        dueDate: { lte: this.rollToDate(now, days) },
-      },
-      take: 100,
-    });
+    // 2) On a settlement day, emit settlement.due for rows due by that day.
+    const due = days.includes(now.getDay())
+      ? await this.prisma.settlement.findMany({
+          where: {
+            status: 'SCHEDULED',
+            dueDate: { lte: this.rollToDate(now, days) },
+          },
+          take: 100,
+        })
+      : [];
     for (const s of due) {
       await this.prisma.$transaction(async (tx) => {
-        const already = await tx.outboxEvent.findFirst({
-          where: {
-            eventType: EVENTS.settlementDue,
-            payload: { equals: { settlementId: s.id } },
-          },
-        });
-        if (!already) {
+        const already = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM "OutboxEvent"
+          WHERE "eventType" = ${EVENTS.settlementDue}
+            AND payload->>'settlementId' = ${s.id}
+          LIMIT 1`;
+        if (already.length === 0) {
           await tx.outboxEvent.create({
             data: {
               eventType: EVENTS.settlementDue,
