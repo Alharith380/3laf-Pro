@@ -137,8 +137,23 @@ export class UsersService {
   ): Promise<Record<string, unknown>> {
     return this.idempotency.run<Record<string, unknown>>(
       idempotencyKey,
-      { action: 'users.create', ...input, actorId },
+      {
+        action: 'users.create',
+        fullName: input.fullName,
+        phone: input.phone,
+        role: input.role,
+        companyName: input.companyName,
+        status: input.status,
+        actorId,
+      },
       async ({ store }) => {
+        if (!input.password || input.password.length < 8) {
+          throw new DomainError(
+            'VALIDATION_ERROR',
+            'كلمة المرور يجب أن تكون 8 أحرف على الأقل',
+            [{ path: 'password' }],
+          );
+        }
         const passwordHash = await hashPassword(input.password);
         const res = await this.prisma.$transaction(async (tx) => {
           const dup = await tx.user.findUnique({ where: { phone: input.phone } });
@@ -315,10 +330,12 @@ export class UsersService {
             { path: 'reason' },
           ]);
         }
-        if (!input.password || input.password.length < 6) {
-          throw new DomainError('VALIDATION_ERROR', 'كلمة المرور قصيرة', [
-            { path: 'password' },
-          ]);
+        if (!input.password || input.password.length < 8) {
+          throw new DomainError(
+            'VALIDATION_ERROR',
+            'كلمة المرور يجب أن تكون 8 أحرف على الأقل',
+            [{ path: 'password' }],
+          );
         }
         const passwordHash = await hashPassword(input.password);
         return this.prisma.$transaction(async (tx) => {

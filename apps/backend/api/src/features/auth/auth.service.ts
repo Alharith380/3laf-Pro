@@ -65,6 +65,7 @@ export class AuthService {
         if (missing.length) {
           throw new DomainError('VALIDATION_ERROR', 'بيانات التسجيل غير مكتملة', missing);
         }
+        this.assertPasswordStrength(input.password);
         const minimum = BigInt(await this.settings.getNumber('investorMinInvestmentCents'));
         if (isInvestor && (input.requestedAmountCents === undefined || input.requestedAmountCents < minimum)) {
           throw new DomainError(
@@ -120,7 +121,7 @@ export class AuthService {
   async login(input: { phone: string; password: string }, idempotencyKey?: string): Promise<Record<string, unknown>> {
     return this.idempotency.run<Record<string, unknown>>(
       idempotencyKey,
-      { action: 'auth.login', phone: input.phone, password: input.password },
+      { action: 'auth.login', phone: input.phone },
       async ({ store }) => {
         const MAX_ATTEMPTS = 5;
         const LOCK_MS = 15 * 60 * 1000;
@@ -226,12 +227,13 @@ export class AuthService {
   ): Promise<Record<string, unknown>> {
     return this.idempotency.run<Record<string, unknown>>(
       idempotencyKey,
-      { action: 'auth.changePassword', userId, currentPassword, newPassword },
+      { action: 'auth.changePassword', userId },
       async ({ store }) => {
         const user = await this.prisma.user.findUnique({ where: { id: userId } });
         if (!user || !(await verifyPassword(user.passwordHash, currentPassword))) {
           throw new DomainError('VALIDATION_ERROR', 'كلمة المرور الحالية غير صحيحة');
         }
+        this.assertPasswordStrength(newPassword, 'newPassword');
         return this.prisma.$transaction(async (tx) => {
           await tx.user.update({
             where: { id: userId },
@@ -252,7 +254,7 @@ export class AuthService {
   async recheckPassword(userId: string, password: string, idempotencyKey?: string): Promise<Record<string, unknown>> {
     return this.idempotency.run<Record<string, unknown>>(
       idempotencyKey,
-      { action: 'auth.recheckPassword', userId, password },
+      { action: 'auth.recheckPassword', userId },
       async ({ store }) => {
         const user = await this.prisma.user.findUnique({ where: { id: userId } });
         if (!user || !(await verifyPassword(user.passwordHash, password))) {
@@ -336,6 +338,17 @@ export class AuthService {
       title: 'طلب تسجيل مُعاد',
       message: `${fullName} أعاد إرسال طلب التسجيل بعد الرفض`,
     }));
+  }
+
+  /** Minimum policy applied to new passwords; never to login checks. */
+  private assertPasswordStrength(password: string, path = 'password'): void {
+    if (typeof password !== 'string' || password.length < 8) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        'كلمة المرور يجب أن تكون 8 أحرف على الأقل',
+        [{ path }],
+      );
+    }
   }
 
   private async sign(user: {

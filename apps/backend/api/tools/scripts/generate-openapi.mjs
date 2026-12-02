@@ -7,6 +7,7 @@ mkdirSync(outDir, { recursive: true });
 
 const PUBLIC_ROUTES = new Set([
   'GET /health',
+  'GET /health/ready',
   'POST /auth/register',
   'POST /auth/login',
 ]);

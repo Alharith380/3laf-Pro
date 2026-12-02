@@ -97,7 +97,10 @@ export class CheckoutService {
     const replay = await this.prisma.checkoutSession.findUnique({
       where: { idempotencyKey },
     });
-    if (replay) return this.resume(replay.id);
+    if (replay) {
+      this.assertReplay(replay, input.shipmentId, caller.id);
+      return this.resume(replay.id);
+    }
 
     const shipment = await this.shipments.requireById(input.shipmentId);
     this.assertBookable(shipment);
@@ -151,7 +154,12 @@ export class CheckoutService {
     } catch (error) {
       // Two requests raced on the same key: the winner's row is the truth.
       if ((error as { code?: string }).code === 'P2002') {
-        return this.resume(idempotencyKey);
+        const winner = await this.prisma.checkoutSession.findUnique({
+          where: { idempotencyKey },
+        });
+        if (!winner) throw error;
+        this.assertReplay(winner, input.shipmentId, caller.id);
+        return this.resume(winner.id);
       }
       throw error;
     }
@@ -503,6 +511,20 @@ export class CheckoutService {
     });
     if (!row) throw new DomainError('NOT_FOUND', 'جلسة الدفع غير موجودة');
     return row;
+  }
+
+  /** A reused key must describe the same requested checkout. */
+  private assertReplay(
+    row: { shipmentId: string; userId: string },
+    shipmentId: string,
+    userId: string,
+  ): void {
+    if (row.shipmentId !== shipmentId || row.userId !== userId) {
+      throw new DomainError(
+        'IDEMPOTENCY_CONFLICT',
+        'مفتاح التكرار مستخدم بطلب مختلف',
+      );
+    }
   }
 
   private assertBookable(shipment: {

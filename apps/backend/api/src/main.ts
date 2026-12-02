@@ -2,7 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { AppModule } from './app.module';
-import { config } from './shared/infrastructure/config';
+import { assertProductionConfig, config } from './shared/infrastructure/config';
 import { DomainError } from './shared/domain/domain-error';
 
 /**
@@ -27,6 +27,8 @@ const originalToJSON = (BigInt.prototype as BigIntWithToJSON).toJSON;
 void originalToJSON;
 
 async function bootstrap(): Promise<void> {
+  assertProductionConfig();
+
   // rawBody keeps the exact bytes of every JSON request so the Stripe webhook
   // can verify its signature; other routes still receive a parsed body.
   const app = await NestFactory.create(AppModule, {
@@ -34,8 +36,13 @@ async function bootstrap(): Promise<void> {
     rawBody: true,
   });
 
+  const http = app.getHttpAdapter().getInstance();
+  http.set('trust proxy', config.trustProxy);
+  http.disable('x-powered-by');
+
   app.setGlobalPrefix(config.basePath);
   app.use(helmet());
+  app.enableShutdownHooks();
 
   // X-Request-Id on every response (set before rate limits / filters).
   app.use((req: any, res: any, next: any) => {
@@ -73,11 +80,25 @@ async function bootstrap(): Promise<void> {
       },
     }),
   );
-  app.enableCors({ origin: true, credentials: true });
+  app.enableCors({
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => {
+      if (!origin) return callback(null, true);
+      if (!config.isProduction || config.corsOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
+    credentials: true,
+  });
 
   await app.listen(config.port);
   // eslint-disable-next-line no-console
-  console.log(`API listening on http://localhost:${config.port}${config.basePath}`);
+  console.log(
+    `API listening on http://localhost:${config.port}${config.basePath} (${config.nodeEnv})`,
+  );
 }
 
 void bootstrap();

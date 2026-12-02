@@ -729,6 +729,7 @@ export interface VehicleCheckPort {
 | POST | `/media` | المسجلون | رفع صورة (شحنة أو دليل نزاع أو إثبات تحويل) ⇒ `{ "id": "..", "url": ".." }` |
 | GET | `/media/:id` | المعنيون | رابط الصورة |
 | GET | `/health` | عام | `{ "status": "ok" }` |
+| GET | `/health/ready` | عام | `{ "status": "ok", "database": "up" }` |
 
 ---
 

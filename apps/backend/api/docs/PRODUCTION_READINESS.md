@@ -1,0 +1,87 @@
+# Production Readiness
+
+Operational checklist for running the API with real money and real users.
+
+## Required environment
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string |
+| `JWT_SECRET` | Random secret, at least 32 characters |
+| `STRIPE_SECRET_KEY` | Stripe server key |
+| `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
+| `CORS_ORIGINS` | Comma-separated trusted frontend origins |
+| `TRUST_PROXY` | Reverse-proxy hop count (for example `1`) |
+| `PORT` | HTTP port |
+| `NODE_ENV` | Must be `production` |
+
+`assertProductionConfig()` stops the process at startup when a production
+setting is missing or weak. It never logs secret values.
+
+## Transport and access
+
+- Terminate TLS at the edge and forward plain HTTP only inside the private network.
+- Set `TRUST_PROXY` to the real hop count so rate limiting sees client IPs.
+- Keep `CORS_ORIGINS` limited to the real web and portal origins.
+- `helmet` is enabled, `x-powered-by` is disabled, and every response carries
+  `X-Request-Id`.
+- Login is limited to 10 requests per minute per client; all routes share a
+  300 requests per minute ceiling. These counters live in process memory; use a
+  shared store (for example Redis) when running more than one instance.
+- New passwords must be at least 8 characters. Existing passwords are never
+  rejected at login, and passwords are excluded from idempotency hashes.
+
+## Database
+
+- Apply migrations with `pnpm run prisma:deploy` before starting the new build.
+- Run `pnpm run db:backup` on a schedule and store dumps outside the host.
+- Rehearse recovery with `CONFIRM_RESTORE=yes pnpm run db:restore <dump>`.
+- The ledger is append-only at the database level; never bypass `postEntry`.
+- Financial writes run inside `unitOfWork.run()` with the outbox event in the
+  same transaction.
+
+## Payments
+
+- Stripe webhooks are verified against the raw body and the webhook secret.
+- A webhook retry cannot double-book: `CheckoutSession` is locked with
+  `FOR UPDATE` and finalization is skipped when the session is not `PENDING`.
+- Amount mismatches are rejected before any booking.
+
+## Health
+
+- `GET /api/v1/health` is liveness and always returns `{ "status": "ok" }`.
+- `GET /api/v1/health/ready` pings PostgreSQL and returns `503` when it fails.
+
+## Monitoring
+
+Alert on:
+
+- HTTP 5xx rate and p95 latency.
+- `PAYMENT_GATEWAY_UNAVAILABLE` and webhook verification failures.
+- Outbox backlog (`OutboxEvent` rows without `processedEventId`) and listener errors.
+- Database connections, disk, and backup age.
+- Ledger `UNBALANCED_ENTRY` or `IDEMPOTENCY_CONFLICT` spikes.
+
+## Deploy and rollback
+
+1. Build and run tests in CI.
+2. Apply migrations.
+3. Start the new instance and wait for `health/ready`.
+4. Shift traffic.
+5. Rollback by redeploying the previous image; migrations are additive.
+
+## Go-live checklist
+
+- [ ] Strong `JWT_SECRET` and Stripe keys loaded from a secret manager.
+- [ ] `CORS_ORIGINS` and `TRUST_PROXY` set for the real topology.
+- [ ] TLS enforced at the edge.
+- [ ] Database backups scheduled and one restore rehearsed.
+- [ ] Monitoring and alerts enabled for the signals above.
+- [ ] `health/ready` wired into the load balancer.
+- [ ] Database disk encryption enabled by the provider.
+
+## Boundary
+
+Encryption at rest is provided by the managed PostgreSQL/disk layer. The API
+does not implement field-level encryption; add it only if a specific data class
+requires it.

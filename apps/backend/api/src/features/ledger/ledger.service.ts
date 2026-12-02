@@ -110,9 +110,9 @@ export class LedgerService implements LedgerPort {
     return { entryId: entry.id, receiptNumber: entry.receiptNumber };
   }
 
-  /** Convenience for callers without an explicit tx. */
+  /** Convenience for callers without an explicit tx; still atomic. */
   async post(input: PostEntryInput): Promise<PostEntryResult> {
-    return this.postEntry(null, input);
+    return this.prisma.$transaction((tx) => this.postEntry(tx, input));
   }
 
   /** GET /ledger/accounts — the chart of accounts (LED-3). */

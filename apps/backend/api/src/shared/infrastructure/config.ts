@@ -25,12 +25,26 @@ function loadDotEnv(): void {
 
 loadDotEnv();
 
+function listOf(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+const WEAK_SECRETS = new Set([
+  'dev-only-secret',
+  'change-me',
+  'test-secret',
+  'test-only-secret-change-me',
+]);
+
 export const config = {
   get databaseUrl() {
     return process.env.DATABASE_URL ?? '';
   },
   get jwtSecret() {
-    return process.env.JWT_SECRET ?? 'dev-only-secret';
+    return process.env.JWT_SECRET ?? (this.isProduction ? '' : 'dev-only-secret');
   },
   get jwtTtlSeconds() {
     return Number(process.env.JWT_TTL_SECONDS ?? 43_200);
@@ -40,6 +54,20 @@ export const config = {
   },
   get nodeEnv() {
     return process.env.NODE_ENV ?? 'development';
+  },
+  get isProduction() {
+    return this.nodeEnv === 'production';
+  },
+  get corsOrigins(): string[] {
+    return listOf(process.env.CORS_ORIGINS);
+  },
+  get trustProxy(): boolean | number | string {
+    const raw = process.env.TRUST_PROXY;
+    if (raw === undefined || raw === '') return false;
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+    const hops = Number(raw);
+    return Number.isInteger(hops) ? hops : raw;
   },
   get mediaDriver() {
     return process.env.MEDIA_DRIVER ?? 'local';
@@ -69,3 +97,20 @@ export const config = {
   },
   basePath: '/api/v1',
 };
+
+/** Fails fast on unsafe production settings instead of booting with defaults. */
+export function assertProductionConfig(): void {
+  if (!config.isProduction) return;
+  const problems: string[] = [];
+  if (!config.databaseUrl) problems.push('DATABASE_URL is required');
+  if (!config.jwtSecret || config.jwtSecret.length < 32 || WEAK_SECRETS.has(config.jwtSecret)) {
+    problems.push('JWT_SECRET must be a random value with at least 32 characters');
+  }
+  if (!config.stripeWebhookSecret) problems.push('STRIPE_WEBHOOK_SECRET is required');
+  if (config.corsOrigins.length === 0) {
+    problems.push('CORS_ORIGINS must list the trusted frontend origins');
+  }
+  if (problems.length > 0) {
+    throw new Error(`Invalid production configuration:\n- ${problems.join('\n- ')}`);
+  }
+}

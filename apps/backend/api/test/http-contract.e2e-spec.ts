@@ -43,6 +43,13 @@ describe('HTTP contract & auth guards (real HTTP against real PostgreSQL)', () =
     expect(res.body).not.toHaveProperty('error');
   });
 
+  it('reports database readiness', async () => {
+    const res = await http().get(`${BASE}/health/ready`).expect(200);
+
+    expect(res.body.success).toBe(true);
+    expect(res.body.data).toEqual({ status: 'ok', database: 'up' });
+  });
+
   it('echoes X-Request-Id on errors and returns the exact error shape', async () => {
     const res = await http()
       .get(`${BASE}/auth/me`)
